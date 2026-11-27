@@ -119,6 +119,7 @@
 //! and what loading checks are in `snapshot.rs`.
 
 use crate::Error;
+use crate::changes::{self, Changes, Recorded};
 use crate::engine::{Canon, Round, Store, Workers};
 use crate::explain::{ExplainCache, Explainer, Proof};
 use crate::profile::{self, Clock, Memory, Parts, Profile, Step};
@@ -202,6 +203,12 @@ pub struct Reasoner {
     /// term's class, sorted.
     diagnostics: Vec<Diagnostic>,
     counters: Counters,
+    /// Whether runs record what they change in the closure
+    /// ([`Reasoner::track_changes`]).
+    track: bool,
+    /// What the last run changed in the closure, when tracked and known
+    /// (`changes.rs`).
+    changes: Option<Recorded>,
     /// The documents loaded since the last removal ([`document_key`]).
     #[cfg(feature = "io")]
     loaded: Documents,
@@ -269,6 +276,8 @@ impl Reasoner {
             findings: Vec::new(),
             diagnostics: Vec::new(),
             counters: Counters::default(),
+            track: false,
+            changes: None,
             #[cfg(feature = "io")]
             loaded: Documents::default(),
         }
@@ -450,13 +459,53 @@ impl Reasoner {
     }
 
     /// Empties the base, the closure and the diagnostics (and the
-    /// dictionary): as new, with the same switches and threads.
+    /// dictionary): as new, with the same switches, threads and tracking
+    /// ([`Reasoner::track_changes`]).
     pub fn clear(&mut self) {
-        let (threads, workers) = (self.threads, self.workers.clone());
+        let (threads, workers, track) = (self.threads, self.workers.clone(), self.track);
         *self = Self::build(self.families, self.switches);
+        self.track = track;
         self.threads = threads;
         self.closure.set_workers(workers.clone());
         self.workers = workers;
+    }
+
+    /// Records, from the next run on, what each run changes in the closure,
+    /// for [`Reasoner::last_changes`]; off (the default) records nothing
+    /// and forgets what was recorded. Off by default because a tracked full
+    /// run keeps the closure before it until it ends, at about twice the
+    /// store's memory; an incremental run copies its deltas, which it walks
+    /// anyway. Not saved in a snapshot: a loaded reasoner does not track.
+    pub fn track_changes(&mut self, on: bool) {
+        self.track = on;
+        if !on {
+            self.changes = None;
+        }
+    }
+
+    /// What the last run changed in the closure ([`Changes`]): the triples
+    /// it added and removed, so that an embedder holding the closure of the
+    /// run before applies them instead of reading [`Reasoner::triples`]
+    /// whole. It costs what changed, not the closure: after an incremental
+    /// run, and after a full run (a removal, a change of switches) whose
+    /// `owl:sameAs` classes are those of the run before, the case with no
+    /// `owl:sameAs` at all included; such a full run diffs the stored
+    /// closures in term ids, which is linear in them but decodes nothing.
+    /// A run of no rounds changed nothing: its changes are empty.
+    ///
+    /// It describes the last run until the next one, whatever the base does
+    /// in between, as the reads do.
+    ///
+    /// `None` when the changes are not known, and the closure must be read
+    /// again: tracking was off for the last run ([`Reasoner::track_changes`]),
+    /// the closure before it was empty (the first run, after
+    /// [`Reasoner::clear`] or a cancelled run: every triple is new), there
+    /// was no run since the reasoner was made, cleared or loaded, an
+    /// incremental run made two terms equal that were not (a merge changes
+    /// what unchanged stored triples stand for), or a full run ended with
+    /// other `owl:sameAs` classes than the run before.
+    pub fn last_changes(&self) -> Option<Changes<'_>> {
+        self.changes.as_ref().map(|c| Changes::new(self, c))
     }
 
     /// Runs to the fixpoint: in full, or over what changed since the last
@@ -488,6 +537,7 @@ impl Reasoner {
         let rounds = match self.state {
             State::Current => {
                 self.counters.clear();
+                self.changes = self.track.then(Recorded::default);
                 Some(0)
             }
             State::Added => self.run(false, cancel),
@@ -518,6 +568,7 @@ impl Reasoner {
         self.findings.clear();
         self.diagnostics.clear();
         self.counters.clear();
+        self.changes = None;
         self.state = State::Full;
     }
 
@@ -849,7 +900,10 @@ impl Reasoner {
             canon: canon.bytes(),
             findings,
             diagnostics: profile::diagnostic_bytes(&self.diagnostics),
-            other: profile::vec_bytes(&self.same_as_itself) + loaded + self.counters.bytes(),
+            other: profile::vec_bytes(&self.same_as_itself)
+                + loaded
+                + self.counters.bytes()
+                + self.changes.as_ref().map_or(0, Recorded::bytes),
         }
     }
 
@@ -907,6 +961,11 @@ impl Reasoner {
             self.findings.clear();
         }
         let merges = if full { 0 } else { self.closure.canon().merges() };
+        // Tracked: the store before a full run, kept aside until it ends,
+        // and the tuples of an incremental run's deltas.
+        self.changes = None;
+        let old = (self.track && full).then(|| std::mem::take(&mut self.closure));
+        let mut new = (self.track && !full).then(Vec::new);
         let mut restarted = false;
         let mut found = Vec::new();
         let mut rounds = 0;
@@ -914,7 +973,7 @@ impl Reasoner {
             if let Some(canon) = start.take() {
                 self.start(&families, canon);
             }
-            rounds += self.rounds(&families, &mut found, cancel)?;
+            rounds += self.rounds(&families, &mut found, cancel, new.as_mut())?;
             if !self.closure.restarted() {
                 break;
             }
@@ -933,7 +992,7 @@ impl Reasoner {
                 .map(|(s, p, o)| weights.of(&self.terms, s, p, o))
                 .sum();
         }
-        self.same_as_itself.clear();
+        let same_as_itself_before = std::mem::take(&mut self.same_as_itself);
         self.same_as_itself_rdf = 0;
         if self.switches.is_on(Switch::Trivial) {
             self.same_as_itself = trivial::same_as_itself(&self.closure, &self.terms);
@@ -956,6 +1015,12 @@ impl Reasoner {
             self.findings.dedup();
             self.diagnostics = diagnostics(&self.findings, canon, &self.terms);
         }
+        let (before, after) = (&same_as_itself_before, &self.same_as_itself);
+        self.changes = match (old, new) {
+            (Some(old), _) => changes::full(&old, before, &self.closure, after, &self.terms),
+            (None, Some(new)) if !merged => Some(changes::incremental(new, before, after, &self.closure, &self.terms)),
+            _ => None,
+        };
         Some(rounds)
     }
 
@@ -986,11 +1051,15 @@ impl Reasoner {
     /// Runs `families` (those that are on) on the store to its fixpoint (or
     /// to a restart), pushing the findings to `found` and the counters.
     /// Returns the rounds; `None` when `cancel` stopped it.
+    ///
+    /// With `new`, each round's delta is copied to it: the tuples new in
+    /// the store, which an incremental run's changes are made of.
     fn rounds(
         &mut self,
         families: &[&'static Family],
         found: &mut Vec<Finding>,
         cancel: Option<&Cancel>,
+        mut new: Option<&mut Vec<[u32; 3]>>,
     ) -> Option<usize> {
         let Self {
             terms,
@@ -1018,6 +1087,11 @@ impl Reasoner {
         let rounds = closure.run_until(stop, |round| {
             let start = Clock::now();
             let (tuples, triples) = delta(round, terms, &weights);
+            if let Some(new) = new.as_deref_mut() {
+                for (p, table) in round.store().tables() {
+                    new.extend(table.by_subject().recent().iter().map(|&(s, o)| [s, p, o]));
+                }
+            }
             counters.delta.push(tuples);
             *rdf += triples;
             round.tasks(&mut tasks, |round, task| {
@@ -1047,6 +1121,11 @@ impl Reasoner {
     /// (not a literal, not a triple term), an IRI predicate.
     fn is_rdf(&self, s: u32, p: u32) -> bool {
         self.terms.kind(TermId(s)).is_subject() && self.terms.kind(TermId(p)) == Kind::Iri
+    }
+
+    /// The `oxrdf` triple of a recorded change, an RDF triple.
+    pub(crate) fn recorded_triple(&self, [s, p, o]: [u32; 3]) -> Triple {
+        self.rdf_triple(s, p, o).expect("a recorded change is an RDF triple")
     }
 
     /// The `oxrdf` triple of term ids, or `None` when it is not RDF.

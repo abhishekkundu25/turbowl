@@ -41,6 +41,16 @@
 //! goals in the same order, must give the same proofs as the one-thread
 //! reasoner's (a proof may depend on what an explainer's cache holds).
 //!
+//! Both reasoners track their changes (`Reasoner::track_changes`): after
+//! each run, where `Reasoner::last_changes` knows them, the closure before
+//! without the removed triples and with the added ones must be the closure
+//! after, each added triple new and each removed one old, and the two
+//! reasoners must give the same changes in the same order. With `equality`
+//! off, no two terms are ever equal, so they must be known whenever the
+//! closure before held a triple. (With it on, a class made or undone makes
+//! them unknown, and two literals made equal leave no RDF triple to see it
+//! by.)
+//!
 //! Each iteration also cancels (CHAOS_CANCEL=0 turns it off, to measure
 //! it): one of its runs is first cancelled at a check drawn from a stream of
 //! its own, on both reasoners alike, which must leave no closure and no
@@ -332,8 +342,10 @@ impl Twins {
     fn new(switches: Switches) -> Twins {
         let mut one = Reasoner::with_switches(switches);
         one.set_threads(Threads::ONE);
+        one.track_changes(true);
         let mut all = Reasoner::with_switches(switches);
         all.set_threads(Threads::ALL.every_round());
+        all.track_changes(true);
         Twins { one, all }
     }
 
@@ -378,7 +390,9 @@ impl Twins {
     /// Runs both, and checks that they agree exactly: the summary, then the
     /// closure and the diagnostics in the order the reads give them.
     fn reason(&mut self) -> Result<(), String> {
+        let before: HashSet<Triple> = self.one.triples().collect();
         let (one, all) = (reason(&mut self.one)?, reason(&mut self.all)?);
+        changes(&before, &self.one, &self.all)?;
         if one != all {
             return Err(format!("one thread gives {one:?}, all cores {all:?}"));
         }
@@ -404,6 +418,46 @@ impl Twins {
         }
         Ok(())
     }
+}
+
+/// Checks the changes of the last run of `one` and `all`, whose closure
+/// before it was `before` (see the module doc).
+fn changes(before: &HashSet<Triple>, one: &Reasoner, all: &Reasoner) -> Result<(), String> {
+    let after: HashSet<Triple> = one.triples().collect();
+    let (Some(c), Some(d)) = (one.last_changes(), all.last_changes()) else {
+        if one.last_changes().is_some() != all.last_changes().is_some() {
+            return Err("the changes are known at one thread count only".into());
+        }
+        if !before.is_empty() && !one.switches().is_on(Switch::Equality) {
+            return Err("equality is off, yet the changes are not known".into());
+        }
+        return Ok(());
+    };
+    let (added, removed): (Vec<Triple>, Vec<Triple>) = (c.added().collect(), c.removed().collect());
+    if !c.added().eq(d.added()) || !c.removed().eq(d.removed()) {
+        return Err("the changes differ between one thread and all cores".into());
+    }
+    if let Some(t) = added.iter().find(|t| before.contains(t)) {
+        return Err(format!("an added triple was in the closure before: {t}"));
+    }
+    if let Some(t) = removed.iter().find(|t| !before.contains(t)) {
+        return Err(format!("a removed triple was not in the closure before: {t}"));
+    }
+    let mut expected = before.clone();
+    for t in &removed {
+        expected.remove(t);
+    }
+    expected.extend(added.iter().cloned());
+    if expected.len() != before.len() - removed.len() + added.len() || expected != after {
+        let missing: Vec<String> = after.difference(&expected).map(ToString::to_string).collect();
+        let extra: Vec<String> = expected.difference(&after).map(ToString::to_string).collect();
+        return Err(format!(
+            "the changes ({} added, {} removed) do not give the closure after: missing {missing:?}, extra {extra:?}",
+            added.len(),
+            removed.len()
+        ));
+    }
+    Ok(())
 }
 
 fn core_state(reasoner: &Reasoner) -> (HashSet<Triple>, Diagnostics) {

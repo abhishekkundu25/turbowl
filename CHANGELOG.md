@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **What a run changed in the closure.** `Reasoner::track_changes(true)`
+  records, from the next run on, what each run changes; after a run,
+  `Reasoner::last_changes()` gives the closure's triples it added and
+  those it removed (`Changes::added`, `Changes::removed`, each sorted, as
+  `triples()` gives them), or `None` when they are not known and the
+  closure must be read again. An embedder that holds the closure (a
+  database's inferred layer) applies them instead of reading the whole
+  closure after each run. After an incremental run they cost what
+  changed: the run copies its deltas as it walks them. After a full run
+  (a removal, a change of switches) the old and new stored closures are
+  diffed predicate by predicate in term ids, with no term decoded, and a
+  tracked full run holds the old store until it ends, so tracking is off
+  by default. They are not known after the first run, a cancelled run or
+  a `clear`, after an incremental run that made two terms equal, and
+  after a full run whose `owl:sameAs` classes differ from the run
+  before's. For TurboKG; not in the CLI or Python.
+
 ## 0.2.2 — 2026-11-10
 
 ### Fixed
