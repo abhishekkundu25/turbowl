@@ -1017,7 +1017,7 @@ impl Reasoner {
         }
         let (before, after) = (&same_as_itself_before, &self.same_as_itself);
         self.changes = match (old, new) {
-            (Some(old), _) => changes::full(&old, before, &self.closure, after, &self.terms),
+            (Some(old), _) => changes::full(&old, before, &self.closure, after, &self.terms, &self.workers),
             (None, Some(new)) if !merged => Some(changes::incremental(new, before, after, &self.closure, &self.terms)),
             _ => None,
         };

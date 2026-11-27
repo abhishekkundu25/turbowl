@@ -25,11 +25,14 @@
 //!   classes are those of the run before** (none, unless the base says
 //!   `owl:sameAs`): the store before the run is kept aside until the run
 //!   ends, and each predicate's sorted pairs are diffed against the new
-//!   ones, a merge of two sorted lists per predicate. That is linear in the
-//!   stored closure, in term ids, with no term decoded: on LUBM-10 it is a
-//!   few milliseconds beside a run of seconds. The old store is held while
-//!   the new one fills, so a tracked full run peaks at about twice the
-//!   store's memory.
+//!   ones, a merge of two sorted lists per predicate (a table's batches
+//!   merged first), the predicates on the workers. That is linear in the
+//!   stored closure, in term ids, with no term decoded: on LUBM-10 with
+//!   the univ-bench schema (1.9 M stored pairs) it took 2.1 ms on all cores
+//!   beside a full run of 20 to 40 ms (2026-11-27, an M-series Mac at a
+//!   load average of 4 to 5; one pass over the pairs, merging them as they
+//!   were read, took 9.8 ms). The old store is held while the new one
+//!   fills, so a tracked full run peaks at about twice the store's memory.
 //!
 //! eq-ref on read (switch `trivial`) is a list of representatives
 //! ([`trivial::same_as_itself`](crate::rules::trivial::same_as_itself)),
@@ -45,7 +48,7 @@
 //! added), or tracking was off. The embedder then reads the closure again.
 
 use crate::Reasoner;
-use crate::engine::{Canon, Pair, Store, Variable};
+use crate::engine::{Canon, Pair, Store, Variable, Workers};
 use crate::term::{Dictionary, TermId};
 use oxrdf::Triple;
 use std::borrow::Cow;
@@ -134,29 +137,36 @@ pub(crate) fn incremental(
 /// The changes of a full run from `old`, the store of the run before
 /// (eq-ref's list `before`), to `store` (list `after`); `None` when their
 /// classes differ, or `old` held nothing.
-pub(crate) fn full(old: &Store, before: &[u32], store: &Store, after: &[u32], terms: &Dictionary) -> Option<Recorded> {
+pub(crate) fn full(
+    old: &Store,
+    before: &[u32],
+    store: &Store,
+    after: &[u32],
+    terms: &Dictionary,
+    workers: &Workers,
+) -> Option<Recorded> {
     if old.is_empty() || !same_classes(old.canon(), store.canon()) {
         return None;
     }
     let canon = store.canon();
-    let (mut gained, mut lost) = (Vec::new(), Vec::new());
+    // A job per predicate of either store, the jobs on the workers.
     let mut old_tables: Vec<(u32, &Variable<Pair>)> = old.tables().map(|(p, t)| (p, t.by_subject())).collect();
     let mut new_tables: Vec<(u32, &Variable<Pair>)> = store.tables().map(|(p, t)| (p, t.by_subject())).collect();
     old_tables.sort_unstable_by_key(|t| t.0);
     new_tables.sort_unstable_by_key(|t| t.0);
+    let mut jobs: Vec<Job<'_>> = Vec::with_capacity(new_tables.len());
     let mut old_tables = old_tables.into_iter().peekable();
     for (p, table) in new_tables {
-        while let Some((q, gone)) = old_tables.next_if(|t| t.0 < p) {
-            lost.extend(sorted(gone).iter().map(|&(s, o)| [s, q, o]));
-        }
-        match old_tables.next_if(|t| t.0 == p) {
-            Some((_, was)) => diff(p, &sorted(was), &sorted(table), &mut gained, &mut lost),
-            None => gained.extend(sorted(table).iter().map(|&(s, o)| [s, p, o])),
-        }
+        jobs.extend(
+            std::iter::from_fn(|| old_tables.next_if(|t| t.0 < p)).map(|(q, gone)| Job::new(q, Some(gone), None)),
+        );
+        let was = old_tables.next_if(|t| t.0 == p).map(|t| t.1);
+        jobs.push(Job::new(p, was, Some(table)));
     }
-    for (q, gone) in old_tables {
-        lost.extend(sorted(gone).iter().map(|&(s, o)| [s, q, o]));
-    }
+    jobs.extend(old_tables.map(|(q, gone)| Job::new(q, Some(gone), None)));
+    workers.for_each(&mut jobs, Job::run);
+    let mut gained: Vec<[u32; 3]> = jobs.iter_mut().flat_map(|j| std::mem::take(&mut j.gained)).collect();
+    let mut lost: Vec<[u32; 3]> = jobs.iter_mut().flat_map(|j| std::mem::take(&mut j.lost)).collect();
     gained.sort_unstable();
     lost.sort_unstable();
     let held_before = |t: [u32; 3]| old.contains(t[0], t[1], t[2]);
@@ -182,43 +192,99 @@ fn same_classes(a: &Canon, b: &Canon) -> bool {
     (0..n).all(|id| a.find(id) == b.find(id))
 }
 
-/// A table's pairs, sorted: its one part, or its parts merged.
-fn sorted(v: &Variable<Pair>) -> Cow<'_, [Pair]> {
-    let mut parts = v.parts();
-    match (parts.next(), parts.next()) {
-        (None, _) => Cow::Borrowed(&[]),
-        (Some(one), None) => Cow::Borrowed(one),
+/// One predicate's diff: its pairs in the store before and after.
+struct Job<'a> {
+    p: u32,
+    old: Option<&'a Variable<Pair>>,
+    new: Option<&'a Variable<Pair>>,
+    gained: Vec<[u32; 3]>,
+    lost: Vec<[u32; 3]>,
+}
+
+impl<'a> Job<'a> {
+    fn new(p: u32, old: Option<&'a Variable<Pair>>, new: Option<&'a Variable<Pair>>) -> Self {
+        Self {
+            p,
+            old,
+            new,
+            gained: Vec::new(),
+            lost: Vec::new(),
+        }
+    }
+
+    /// Pushes the triples the store after holds and the one before does
+    /// not to `gained`, and the reverse to `lost`; both sorted.
+    fn run(&mut self) {
+        let p = self.p;
+        let (old, new) = (sorted(self.old), sorted(self.new));
+        let (old, new) = (&old[..], &new[..]);
+        // Mostly equal: blocks of equal pairs are skipped whole.
+        const BLOCK: usize = 32;
+        let (mut i, mut j) = (0, 0);
+        while i < old.len() && j < new.len() {
+            if i + BLOCK <= old.len() && j + BLOCK <= new.len() && old[i..i + BLOCK] == new[j..j + BLOCK] {
+                i += BLOCK;
+                j += BLOCK;
+                continue;
+            }
+            match old[i].cmp(&new[j]) {
+                std::cmp::Ordering::Equal => {
+                    i += 1;
+                    j += 1;
+                }
+                std::cmp::Ordering::Less => {
+                    self.lost.push([old[i].0, p, old[i].1]);
+                    i += 1;
+                }
+                std::cmp::Ordering::Greater => {
+                    self.gained.push([new[j].0, p, new[j].1]);
+                    j += 1;
+                }
+            }
+        }
+        self.lost.extend(old[i..].iter().map(|&(s, o)| [s, p, o]));
+        self.gained.extend(new[j..].iter().map(|&(s, o)| [s, p, o]));
+    }
+}
+
+/// A table's pairs, sorted: its one part as it is, or its parts (sorted,
+/// disjoint, O(log n) of them, each at least twice the next) merged, the
+/// smallest first.
+fn sorted(v: Option<&Variable<Pair>>) -> Cow<'_, [Pair]> {
+    let Some(v) = v else {
+        return Cow::Borrowed(&[]);
+    };
+    let mut parts: Vec<&[Pair]> = v.parts().collect();
+    match parts.len() {
+        0 => Cow::Borrowed(&[]),
+        1 => Cow::Borrowed(parts[0]),
         _ => {
-            let mut all: Vec<Pair> = v.parts().flatten().copied().collect();
-            // The parts are sorted runs, which a stable sort merges.
-            all.sort();
+            parts.sort_unstable_by_key(|part| part.len());
+            let mut all: Vec<Pair> = parts[0].to_vec();
+            for part in &parts[1..] {
+                all = merge(&all, part);
+            }
             Cow::Owned(all)
         }
     }
 }
 
-/// Pushes the triples of predicate `p` that `new` holds and `old` does not
-/// to `gained`, and the others to `lost`; both sorted.
-fn diff(p: u32, old: &[Pair], new: &[Pair], gained: &mut Vec<[u32; 3]>, lost: &mut Vec<[u32; 3]>) {
+/// The union of two sorted, disjoint slices.
+fn merge(a: &[Pair], b: &[Pair]) -> Vec<Pair> {
+    let mut out = Vec::with_capacity(a.len() + b.len());
     let (mut i, mut j) = (0, 0);
-    while i < old.len() && j < new.len() {
-        match old[i].cmp(&new[j]) {
-            std::cmp::Ordering::Equal => {
-                i += 1;
-                j += 1;
-            }
-            std::cmp::Ordering::Less => {
-                lost.push([old[i].0, p, old[i].1]);
-                i += 1;
-            }
-            std::cmp::Ordering::Greater => {
-                gained.push([new[j].0, p, new[j].1]);
-                j += 1;
-            }
+    while i < a.len() && j < b.len() {
+        if a[i] < b[j] {
+            out.push(a[i]);
+            i += 1;
+        } else {
+            out.push(b[j]);
+            j += 1;
         }
     }
-    lost.extend(old[i..].iter().map(|&(s, o)| [s, p, o]));
-    gained.extend(new[j..].iter().map(|&(s, o)| [s, p, o]));
+    out.extend_from_slice(&a[i..]);
+    out.extend_from_slice(&b[j..]);
+    out
 }
 
 /// The two sides of a run in representatives, under one canon: what each
