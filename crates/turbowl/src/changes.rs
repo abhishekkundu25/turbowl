@@ -28,11 +28,12 @@
 //!   ones, a merge of two sorted lists per predicate (a table's batches
 //!   merged first), the predicates on the workers. That is linear in the
 //!   stored closure, in term ids, with no term decoded: on LUBM-10 with
-//!   the univ-bench schema (1.9 M stored pairs) it took 2.1 ms on all cores
-//!   beside a full run of 20 to 40 ms (2026-11-27, an M-series Mac at a
-//!   load average of 4 to 5; one pass over the pairs, merging them as they
-//!   were read, took 9.8 ms). The old store is held while the new one
-//!   fills, so a tracked full run peaks at about twice the store's memory.
+//!   the univ-bench schema (1.9 M stored pairs) it took about 2 ms on all
+//!   cores beside a full run of 20 to 40 ms (2026-11-27, an M-series Mac
+//!   at a load average of 4 to 5, so indicative; one pass over the pairs,
+//!   merging them as they were read, took about 10 ms). The old store is
+//!   held while the new one fills, so a tracked full run peaks at about
+//!   twice the store's memory.
 //!
 //! eq-ref on read (switch `trivial`) is a list of representatives
 //! ([`trivial::same_as_itself`](crate::rules::trivial::same_as_itself)),

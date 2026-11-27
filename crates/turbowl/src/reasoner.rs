@@ -474,8 +474,12 @@ impl Reasoner {
     /// for [`Reasoner::last_changes`]; off (the default) records nothing
     /// and forgets what was recorded. Off by default because a tracked full
     /// run keeps the closure before it until it ends, at about twice the
-    /// store's memory; an incremental run copies its deltas, which it walks
-    /// anyway. Not saved in a snapshot: a loaded reasoner does not track.
+    /// store's memory, and a tracked incremental run copies and sorts every
+    /// tuple it derives: cheap for a small change, but on a bulk load of
+    /// LUBM-10 (2 M tuples) about 115 ms against 45 ms untracked
+    /// (indicative: measured at a load average near 9). An embedder that
+    /// will not read a run's changes turns tracking off for that run. Not
+    /// saved in a snapshot: a loaded reasoner does not track.
     pub fn track_changes(&mut self, on: bool) {
         self.track = on;
         if !on {
