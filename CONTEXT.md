@@ -80,8 +80,9 @@ leverage, locality) follow the codebase-design vocabulary.
 - **Changes**: what a run changed in the closure, the triples it added
   and those it removed, recorded when the caller tracks them
   (`Reasoner::track_changes`, `Reasoner::last_changes`). Not known after
-  a run that changed which terms are equal, or when the closure before
-  was empty. Not the delta, which is one round's.
+  a run that changed which terms are equal, when the closure before was
+  empty, or after the first load relabelled inserted blank nodes. Not the
+  delta, which is one round's.
 - **Counters**: what the last run did, per round and per step, and the
   bytes the reasoner holds, by part (`Reasoner::profile`, for the bench).
   The code calls them the profile; not an OWL 2 profile.

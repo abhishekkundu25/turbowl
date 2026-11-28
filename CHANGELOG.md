@@ -1,25 +1,41 @@
 # Changelog
 
-## Unreleased
+## 0.2.3 — 2026-11-29
 
 ### Added
 
 - **What a run changed in the closure.** `Reasoner::track_changes(true)`
   records, from the next run on, what each run changes; after a run,
   `Reasoner::last_changes()` gives the closure's triples it added and
-  those it removed (`Changes::added`, `Changes::removed`, each sorted, as
-  `triples()` gives them), or `None` when they are not known and the
-  closure must be read again. An embedder that holds the closure (a
-  database's inferred layer) applies them instead of reading the whole
-  closure after each run. After an incremental run they cost what
-  changed: the run copies its deltas as it walks them. After a full run
-  (a removal, a change of switches) the old and new stored closures are
-  diffed predicate by predicate in term ids, with no term decoded, and a
-  tracked full run holds the old store until it ends, so tracking is off
-  by default. They are not known after the first run, a cancelled run or
-  a `clear`, after an incremental run that made two terms equal, and
-  after a full run whose `owl:sameAs` classes differ from the run
-  before's. For TurboKG; not in the CLI or Python.
+  those it removed (`Changes::added`, `Changes::removed`, each sorted by
+  term id, in the triples' written form), or `None` when they are not
+  known and the closure must be read again. An embedder that holds the
+  closure (a database's inferred layer) applies them instead of reading
+  the whole closure after each run. After an incremental run they cost
+  what changed; after a full run (a removal, a change of switches) they
+  cost one pass over the stored pairs of the old and new closures,
+  diffed predicate by predicate in term ids with no term decoded, and
+  with `trivial` on a run also walks the eq-ref list. A tracked full run
+  holds the old store until it ends, so tracking is off by default. They
+  are not known after the first run, a cancelled run or a `clear`, after
+  an incremental run that made two terms equal, after a full run whose
+  `owl:sameAs` classes or their representatives differ from the run
+  before's, and after the run that follows the first load (see Changed).
+  A run with nothing to do gives empty changes: read them after every
+  run. A cancellation that arrives while a tracked run records its
+  changes cancels the run. For TurboKG; not in the CLI or Python.
+
+### Changed
+
+- **Inserted blank nodes keep their label until a document is loaded.**
+  A reasoner that never loaded a document gives an inserted blank node
+  back with exactly its label, also one shaped like a document node's:
+  `_:b_1` comes back as `_:b_1`, not `_:b_1_0`, in `triples`,
+  `inferred`, `last_changes`, explanations, snapshots and inside triple
+  terms. A caller that stored `b_1_0` from 0.2.2 without loading a
+  document now gets `b_1`. With documents the rule is as before; the
+  first load (a failed one too) switches such labels to the `_0` form,
+  and the run after it reports its changes unknown.
 
 ## 0.2.2 — 2026-11-10
 
