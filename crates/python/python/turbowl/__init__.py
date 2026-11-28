@@ -75,9 +75,12 @@ Blank nodes
     of a loaded document are that document's own: ``_:b`` in two documents
     is two nodes, which come back labelled ``b_1`` and ``b_2`` (the label,
     then the document's number), and :meth:`Reasoner.remove` cannot reach
-    them. So that the two kinds never meet, an inserted label of that shape
-    (``_`` and digits at the end) comes back with ``_0`` appended:
-    ``BNode("b_1")`` comes back as ``BNode("b_1_0")``.
+    them. So that the two kinds never meet, once a document is loaded an
+    inserted label of that shape (``_`` and digits at the end) comes back
+    with ``_0`` appended: ``BNode("b_1")`` comes back as ``BNode("b_1_0")``.
+    A reasoner that never loaded a document gives every inserted label back
+    as it went in, ``BNode("b_1")`` included; the first document switches
+    such a label, inserted before it or after, to the ``_0`` form from then on.
 
 Snapshots
     :meth:`Reasoner.save_snapshot` saves a reasoner's whole state to a file
