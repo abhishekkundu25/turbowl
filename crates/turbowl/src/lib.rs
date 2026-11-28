@@ -227,13 +227,18 @@
 //! assert_eq!(changes.removed().count(), 0);
 //! ```
 //!
-//! The changes cost what changed after an incremental run, and after a
-//! full run whose `owl:sameAs` classes are those of the run before (no
-//! `owl:sameAs` at all included), which diffs the old and new stored
-//! closures predicate by predicate, in term ids, without decoding a term.
-//! A tracked full run keeps the old store until it ends, so tracking is
-//! off by default. `src/changes.rs` says what is recorded and when it is
-//! not known.
+//! The changes are known after an incremental run that made no two terms
+//! equal, where recording them costs what changed, and after a full run
+//! whose `owl:sameAs` classes are those of the run before, with the same
+//! representatives (no `owl:sameAs` at all included; the same classes
+//! rebuilt around other representatives give `None`), where it costs one
+//! pass over the old and new stored closures, predicate by predicate, in
+//! term ids, without decoding a term.
+//! With the switch `trivial`, both also walk the list of terms that are
+//! `owl:sameAs` themselves on read. A tracked full run keeps the old store
+//! until it ends, so tracking is off by default. Read the changes after
+//! every run: the next run replaces them. `src/changes.rs` says what is
+//! recorded and when it is not known.
 //!
 //! The interface gained [`Reasoner::track_changes`],
 //! [`Reasoner::last_changes`] and [`Changes`] for one adapter, TurboKG,

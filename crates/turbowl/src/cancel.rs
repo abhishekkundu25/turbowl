@@ -12,11 +12,13 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// [`Cancel::with_check`] also trips itself when its function says so,
 /// which needs no second thread: a deadline in a browser, for one.
 ///
-/// A run checks it before each round, and a search between its steps and
-/// while it builds the proof, so a cancel takes effect when the current
-/// round or step ends.
+/// A run checks it before each round (and a tracked run while it records
+/// its changes, [`Reasoner::track_changes`]), and a search between its
+/// steps and while it builds the proof, so a cancel takes effect when the
+/// current round or step ends.
 ///
 /// [`Reasoner::reason_cancellable`]: crate::Reasoner::reason_cancellable
+/// [`Reasoner::track_changes`]: crate::Reasoner::track_changes
 /// [`Explainer::explain_cancellable`]: crate::Explainer::explain_cancellable
 #[derive(Debug, Clone, Default)]
 pub struct Cancel(Arc<Inner>);
@@ -71,8 +73,8 @@ impl Cancel {
     /// # assert!(!cancel.is_cancelled());
     /// ```
     ///
-    /// The function runs on the thread that reasons or searches, once per
-    /// round or step, so it should be cheap.
+    /// The function runs on the thread that reasons or searches, at each
+    /// check (about once per round or step), so it should be cheap.
     pub fn with_check(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
             check: Some(Box::new(check)),

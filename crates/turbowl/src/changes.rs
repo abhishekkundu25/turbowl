@@ -12,45 +12,64 @@
 //! inferred alike: a triple of the closure is a triple of the closure, and
 //! the embedder tells them apart with its own base.
 //!
-//! The changes are computed in representatives, then expanded, so the work
-//! is the change's, not the closure's, in two cases:
+//! The changes are computed in representatives, then expanded, in two
+//! cases:
 //!
 //! - **An incremental run that merged no class** (no new `owl:sameAs`
 //!   between terms not yet equal): every tuple it added to the store was in
 //!   exactly one round's delta, which the run walks anyway. The deltas'
 //!   tuples are copied as they go by; the canon did not change, so a stored
 //!   tuple that was not in a delta stands for what it stood for. An
-//!   incremental run removes nothing from the store.
+//!   incremental run removes nothing from the store. The work is the
+//!   change's (with `trivial`, plus a walk of eq-ref's lists, below). Once
+//!   a merge or a restart makes the changes unknown, the run stops copying
+//!   and drops the copies.
 //! - **A full run** (after a removal or a change of switches) **whose
-//!   classes are those of the run before** (none, unless the base says
-//!   `owl:sameAs`): the store before the run is kept aside until the run
-//!   ends, and each predicate's sorted pairs are diffed against the new
-//!   ones, a merge of two sorted lists per predicate (a table's batches
-//!   merged first), the predicates on the workers. That is linear in the
-//!   stored closure, in term ids, with no term decoded: on LUBM-10 with
-//!   the univ-bench schema (1.9 M stored pairs) it took about 2 ms on all
-//!   cores beside a full run of 20 to 40 ms (2026-11-27, an M-series Mac
-//!   at a load average of 4 to 5, so indicative; one pass over the pairs,
-//!   merging them as they were read, took about 10 ms). The old store is
-//!   held while the new one fills, so a tracked full run peaks at about
-//!   twice the store's memory.
+//!   canon is that of the run before** (no `owl:sameAs` between terms, the
+//!   usual case, or the same classes with the same representatives): the
+//!   store before the run is kept aside until the run ends, and each
+//!   predicate's sorted pairs are diffed against the new ones, a merge of
+//!   two sorted lists per predicate (a table's batches merged first), the
+//!   predicates on the workers. That is one pass over the stored pairs of
+//!   both closures, in term ids, with no term decoded: linear in the stored
+//!   closure, not in the change, but much less than a full run
+//!   (indicative). The old store is held while the new one fills, so a
+//!   tracked full run peaks at about twice the store's memory.
+//!
+//! The canons are compared id by id: a rebuild that makes the same classes
+//! around other representatives (the run before merged them in another
+//! order than the base gives them) counts as other classes, and the changes
+//! are not known. That is safe: the embedder reads the closure again.
+//! Knowing them would take the classes compared as sets and the old store
+//! rewritten to the new representatives.
 //!
 //! eq-ref on read (switch `trivial`) is a list of representatives
 //! ([`trivial::same_as_itself`](crate::rules::trivial::same_as_itself)),
 //! disjoint from the store, recomputed after each run: the two lists are
-//! diffed too, each against the other side's store.
+//! walked too, each against the other side's store. That walk is in the
+//! representatives, not in the change.
+//!
+//! The expansion chooses only the members that make an RDF triple, so a
+//! generalized tuple costs nothing, and the lists are kept at their length.
+//!
+//! A tracked run checks its cancel handle while it records, on the thread
+//! that reasons (between the steps of the diff and through the expansion;
+//! the workers only read whether it was tripped), and once more before it
+//! publishes the changes: a cancel that comes while the changes are
+//! recorded cancels the run, which keeps no partial result.
 //!
 //! Otherwise the changes are not known, and [`Reasoner::last_changes`] is
 //! `None`: the run before held no closure (the first run, after
 //! [`Reasoner::clear`] or a cancelled run, every triple is new), an
 //! incremental run merged a class or restarted (a merge changes what
 //! untouched stored triples stand for, and no delta shows it), a full run
-//! ended with other classes than the run before (an `owl:sameAs` removed or
-//! added), or tracking was off. The embedder then reads the closure again.
+//! ended with another canon than the run before (an `owl:sameAs` removed
+//! or added, or the same classes around other representatives), or
+//! tracking was off. The embedder then reads the closure again.
 
-use crate::Reasoner;
 use crate::engine::{Canon, Pair, Store, Variable, Workers};
-use crate::term::{Dictionary, TermId};
+use crate::term::{Dictionary, Kind, TermId};
+use crate::{Cancel, Reasoner};
 use oxrdf::Triple;
 use std::borrow::Cow;
 
@@ -79,10 +98,26 @@ impl Recorded {
 /// alike, as [`Reasoner::triples`] gives them (with `owl:sameAs` expanded,
 /// generalized triples left out), each once, sorted by term id (the same
 /// order at any thread count).
-#[derive(Debug, Clone, Copy)]
+///
+/// Known only when the run kept the `owl:sameAs` classes of the run before
+/// with the same representatives ([`Reasoner::last_changes`]): the same
+/// classes rebuilt around other representatives give `None`, and the
+/// closure is read again.
+///
+/// Its `Debug` form gives the two counts, not the triples.
+#[derive(Clone, Copy)]
 pub struct Changes<'a> {
     reasoner: &'a Reasoner,
     recorded: &'a Recorded,
+}
+
+impl std::fmt::Debug for Changes<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Changes")
+            .field("added", &self.recorded.added.len())
+            .field("removed", &self.recorded.removed.len())
+            .finish()
+    }
 }
 
 impl<'a> Changes<'a> {
@@ -108,18 +143,52 @@ impl<'a> Changes<'a> {
     }
 }
 
+/// A run's cancel handle was tripped while its changes were recorded: the
+/// run is cancelled, and what was recorded is dropped.
+#[derive(Debug)]
+pub(crate) struct Stopped;
+
+/// The stored tuples (or the expanded triples) a recording handles between
+/// two checks of the handle.
+const CHECK_EVERY: usize = 1 << 16;
+
+/// The checks of a recording: `stop` checks the handle (it runs the
+/// handle's function, so only on the thread that reasons), `tripped` only
+/// reads whether it was tripped (on any thread, for the workers).
+#[derive(Clone, Copy)]
+struct Checks<'a>(Option<&'a Cancel>);
+
+impl Checks<'_> {
+    fn stop(self) -> Result<(), Stopped> {
+        match self.0.is_some_and(Cancel::check) {
+            true => Err(Stopped),
+            false => Ok(()),
+        }
+    }
+
+    fn tripped(self) -> bool {
+        self.0.is_some_and(Cancel::is_cancelled)
+    }
+}
+
 /// The changes of an incremental run that merged no class: `new` holds
 /// every tuple the run's deltas held (so none the store held before),
 /// `store` the store after it. `before` and `after` are eq-ref's lists
-/// before and after the run (sorted representatives).
+/// before and after the run (sorted representatives). `cancel` is checked
+/// between the steps of the work and through the expansion: [`Stopped`]
+/// when it was tripped.
 pub(crate) fn incremental(
     mut new: Vec<[u32; 3]>,
     before: &[u32],
     after: &[u32],
     store: &Store,
     terms: &Dictionary,
-) -> Recorded {
+    cancel: Option<&Cancel>,
+) -> Result<Recorded, Stopped> {
+    let checks = Checks(cancel);
+    checks.stop()?;
     new.sort_unstable();
+    checks.stop()?;
     debug_assert!(new.windows(2).all(|w| w[0] < w[1]), "each tuple is new once");
     let canon = store.canon();
     let held = |t: [u32; 3]| store.contains(t[0], t[1], t[2]);
@@ -132,12 +201,15 @@ pub(crate) fn incremental(
         held_after: &held,
     };
     let (added, removed) = sides.stored_changes(&new, &[]);
-    expand(canon, terms, added, removed)
+    drop(new);
+    expand(canon, terms, added, removed, checks)
 }
 
 /// The changes of a full run from `old`, the store of the run before
 /// (eq-ref's list `before`), to `store` (list `after`); `None` when their
-/// classes differ, or `old` held nothing.
+/// classes differ, or `old` held nothing. `cancel` is checked between the
+/// steps of the work and through the expansion, and the workers stop
+/// their diffs once it is tripped: [`Stopped`] when it was.
 pub(crate) fn full(
     old: &Store,
     before: &[u32],
@@ -145,9 +217,11 @@ pub(crate) fn full(
     after: &[u32],
     terms: &Dictionary,
     workers: &Workers,
-) -> Option<Recorded> {
+    cancel: Option<&Cancel>,
+) -> Result<Option<Recorded>, Stopped> {
+    let checks = Checks(cancel);
     if old.is_empty() || !same_classes(old.canon(), store.canon()) {
-        return None;
+        return Ok(None);
     }
     let canon = store.canon();
     // A job per predicate of either store, the jobs on the workers.
@@ -165,11 +239,16 @@ pub(crate) fn full(
         jobs.push(Job::new(p, was, Some(table)));
     }
     jobs.extend(old_tables.map(|(q, gone)| Job::new(q, Some(gone), None)));
-    workers.for_each(&mut jobs, Job::run);
+    checks.stop()?;
+    workers.for_each(&mut jobs, |job| job.run(checks));
+    checks.stop()?;
     let mut gained: Vec<[u32; 3]> = jobs.iter_mut().flat_map(|j| std::mem::take(&mut j.gained)).collect();
     let mut lost: Vec<[u32; 3]> = jobs.iter_mut().flat_map(|j| std::mem::take(&mut j.lost)).collect();
+    drop(jobs);
     gained.sort_unstable();
+    checks.stop()?;
     lost.sort_unstable();
+    checks.stop()?;
     let held_before = |t: [u32; 3]| old.contains(t[0], t[1], t[2]);
     let held_after = |t: [u32; 3]| store.contains(t[0], t[1], t[2]);
     let sides = Sides {
@@ -180,7 +259,8 @@ pub(crate) fn full(
         held_after: &held_after,
     };
     let (added, removed) = sides.stored_changes(&gained, &lost);
-    Some(expand(canon, terms, added, removed))
+    drop((gained, lost));
+    expand(canon, terms, added, removed, checks).map(Some)
 }
 
 /// True when the two canons make the same ids equal, with the same
@@ -214,15 +294,27 @@ impl<'a> Job<'a> {
     }
 
     /// Pushes the triples the store after holds and the one before does
-    /// not to `gained`, and the reverse to `lost`; both sorted.
-    fn run(&mut self) {
+    /// not to `gained`, and the reverse to `lost`; both sorted. Stops, with
+    /// the lists partial, once `checks` was tripped (the run is cancelled,
+    /// and they are dropped).
+    fn run(&mut self, checks: Checks<'_>) {
+        if checks.tripped() {
+            return;
+        }
         let p = self.p;
         let (old, new) = (sorted(self.old), sorted(self.new));
         let (old, new) = (&old[..], &new[..]);
         // Mostly equal: blocks of equal pairs are skipped whole.
         const BLOCK: usize = 32;
         let (mut i, mut j) = (0, 0);
+        let mut next_check = CHECK_EVERY;
         while i < old.len() && j < new.len() {
+            if i + j >= next_check {
+                if checks.tripped() {
+                    return;
+                }
+                next_check += CHECK_EVERY;
+            }
             if i + BLOCK <= old.len() && j + BLOCK <= new.len() && old[i..i + BLOCK] == new[j..j + BLOCK] {
                 i += BLOCK;
                 j += BLOCK;
@@ -329,27 +421,53 @@ impl Sides<'_> {
 }
 
 /// The RDF triples the stored `added` and `removed` stand for under
-/// `canon`, sorted. The expansions of distinct stored tuples are disjoint,
-/// so each triple is once.
-fn expand(canon: &Canon, terms: &Dictionary, added: Vec<[u32; 3]>, removed: Vec<[u32; 3]>) -> Recorded {
-    let rdf =
-        |t: &[u32; 3]| terms.kind(TermId(t[0])).is_subject() && terms.kind(TermId(t[1])) == crate::term::Kind::Iri;
-    let out = |stored: Vec<[u32; 3]>| {
-        let mut triples: Vec<[u32; 3]> = if canon.is_empty() {
-            stored
+/// `canon`, sorted, each list at its length. The expansions of distinct
+/// stored tuples are disjoint, so each triple is once. A stored tuple
+/// stands for each choice of a member of each term's class; only the
+/// members that make an RDF triple (an IRI or blank node subject, an IRI
+/// predicate) are chosen, so no generalized triple is made to be dropped.
+/// [`Stopped`] when `checks` stops it.
+fn expand(
+    canon: &Canon,
+    terms: &Dictionary,
+    added: Vec<[u32; 3]>,
+    removed: Vec<[u32; 3]>,
+    checks: Checks<'_>,
+) -> Result<Recorded, Stopped> {
+    let subject = |id: &u32| terms.kind(TermId(*id)).is_subject();
+    let predicate = |id: &u32| terms.kind(TermId(*id)) == Kind::Iri;
+    let out = |stored: Vec<[u32; 3]>| -> Result<Vec<[u32; 3]>, Stopped> {
+        let mut triples = if canon.is_empty() {
+            let mut triples = stored;
+            triples.retain(|t| subject(&t[0]) && predicate(&t[1]));
+            triples
         } else {
-            crate::rules::equality::expanded(canon, stored.into_iter().map(|[s, p, o]| (s, p, o)))
-                .map(|(s, p, o)| [s, p, o])
-                .collect()
+            let mut triples = Vec::new();
+            let mut next_check = CHECK_EVERY;
+            for (i, &[s, p, o]) in stored.iter().enumerate() {
+                if i + triples.len() >= next_check {
+                    checks.stop()?;
+                    next_check = i + triples.len() + CHECK_EVERY;
+                }
+                let (os, ps) = (canon.members(o), canon.members(p));
+                for s in canon.members(s).iter().filter(subject) {
+                    for p in ps.iter().filter(predicate) {
+                        triples.extend(os.iter().map(|o| [s, p, o]));
+                    }
+                }
+            }
+            triples
         };
-        triples.retain(rdf);
+        checks.stop()?;
         triples.sort_unstable();
-        triples
+        triples.shrink_to_fit();
+        checks.stop()?;
+        Ok(triples)
     };
-    Recorded {
-        added: out(added),
-        removed: out(removed),
-    }
+    Ok(Recorded {
+        added: out(added)?,
+        removed: out(removed)?,
+    })
 }
 
 #[cfg(test)]
