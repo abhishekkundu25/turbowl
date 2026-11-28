@@ -325,6 +325,8 @@ impl Reasoner {
             file.rewind().map_err(failed)?;
         }
         let mut key = DocumentKey::new(format, None);
+        // As in `load`: the first document switches inserted look-alike labels.
+        self.relabeled |= self.terms.relabels_on_first_document();
         let mut triples = Vec::new();
         crate::io::parse_reader_on(
             &self.workers,
@@ -561,7 +563,9 @@ impl Reasoner {
         let rounds = match self.state {
             State::Current => {
                 self.counters.clear();
-                self.changes = self.track.then(Recorded::default);
+                // Nothing to run, but labels switched by a first load still
+                // make the changes unknown (see `run`).
+                self.changes = (self.track && !std::mem::take(&mut self.relabeled)).then(Recorded::default);
                 Some(0)
             }
             State::Added => self.run(false, cancel),

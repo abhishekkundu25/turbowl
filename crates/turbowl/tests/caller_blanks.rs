@@ -336,3 +336,40 @@ fn a_first_load_with_no_look_alike_label_keeps_the_changes_known() {
     r.reason();
     assert!(r.last_changes().is_some());
 }
+
+/// The first document read from a file switches the labels too.
+#[cfg(feature = "io")]
+#[test]
+fn the_first_file_load_also_reports_unknown_changes() {
+    let mut r = schema();
+    r.insert([a(&blank("b_1"), "Dog").as_ref()]);
+    r.reason();
+    let dir = std::env::temp_dir().join(format!("turbowl-caller-blanks-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("one.nt");
+    std::fs::write(&path, "<http://example.org/s> <http://example.org/p> _:b .\n").unwrap();
+    r.load_file(&path).unwrap();
+    std::fs::remove_dir_all(&dir).ok();
+    r.reason();
+    assert!(r.last_changes().is_none(), "a file load is a first document too");
+}
+
+/// A first load that adds no new triple leaves the run with nothing to do,
+/// and the labels still switched: that run reports unknown changes too.
+#[cfg(feature = "io")]
+#[test]
+fn a_first_load_with_nothing_new_still_reports_unknown_changes() {
+    let mut r = schema();
+    let b = blank("b_1");
+    r.insert([a(&b, "Dog").as_ref()]);
+    r.reason();
+    // A document holding only a triple the base already has.
+    r.load_str(
+        "<http://example.org/Dog> <http://www.w3.org/2000/01/rdf-schema#subClassOf> <http://example.org/Animal> .",
+        turbowl::Format::NTriples,
+        None,
+    )
+    .unwrap();
+    r.reason();
+    assert!(r.last_changes().is_none(), "the labels switched with nothing to run");
+}
