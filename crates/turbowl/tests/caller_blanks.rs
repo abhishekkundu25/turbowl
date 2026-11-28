@@ -291,3 +291,48 @@ mod in_a_triple_term {
         assert!(all.contains(from_document), "{all:#?}");
     }
 }
+
+/// The first load switches a caller's look-alike labels to the `_0` form,
+/// so an embedder's copy kept by the changes no longer names the same
+/// nodes: the run after that load reports unknown changes (read whole), and
+/// the run after it is known again.
+#[cfg(feature = "io")]
+#[test]
+fn the_run_after_the_first_load_switches_labels_reports_unknown_changes() {
+    let mut r = schema();
+    let b = blank("b_1");
+    r.insert([a(&b, "Dog").as_ref()]);
+    r.reason();
+    assert!(r.last_changes().is_some(), "known before any document");
+    r.load_str(
+        "<http://example.org/s> <http://example.org/p> _:b .",
+        turbowl::Format::NTriples,
+        None,
+    )
+    .unwrap();
+    r.reason();
+    assert!(
+        r.last_changes().is_none(),
+        "labels switched at the first load: the changes are unknown"
+    );
+    r.insert([Triple::new(ex("t"), iri(RDF_TYPE), ex("Dog")).as_ref()]);
+    r.reason();
+    assert!(r.last_changes().is_some(), "known again on the next run");
+}
+
+/// A first load with nothing to relabel keeps the changes known.
+#[cfg(feature = "io")]
+#[test]
+fn a_first_load_with_no_look_alike_label_keeps_the_changes_known() {
+    let mut r = schema();
+    r.insert([a(&blank("b"), "Dog").as_ref()]);
+    r.reason();
+    r.load_str(
+        "<http://example.org/s> <http://example.org/p> _:b .",
+        turbowl::Format::NTriples,
+        None,
+    )
+    .unwrap();
+    r.reason();
+    assert!(r.last_changes().is_some());
+}

@@ -96,9 +96,13 @@
 //!
 //! Each loaded document has its own blank nodes, written `<label>_<n>` for
 //! the n-th document loaded. Inserted blank nodes belong to no document and
-//! keep their label, so `insert` then `triples()` gives the labels back; a
-//! label that ends in `_` and digits gets `_0` appended, so that it never
-//! takes a document node's label (`Dictionary::write_blank_label`).
+//! keep their label, so `insert` then `triples()` gives the labels back. A
+//! reasoner that never loaded a document writes every inserted label as
+//! given; once a document has been loaded (a failed load counts), a label
+//! that ends in `_` and digits gets `_0` appended, so that it never takes a
+//! document node's label (`Dictionary::write_blank_label`). The first load
+//! switches such labels for every inserted node, earlier ones included, and
+//! the run after it reports its changes unknown ([`Reasoner::last_changes`]).
 //! [`Reasoner::remove`] and [`Reasoner::set_base`] name blank nodes as
 //! `insert` does: they reach inserted blank nodes, not a document's.
 //!
@@ -209,6 +213,10 @@ pub struct Reasoner {
     /// What the last run changed in the closure, when tracked and known
     /// (`changes.rs`).
     changes: Option<Recorded>,
+    /// The first load switched inserted blank nodes' look-alike labels to
+    /// the `_0` form: the next run's changes would name them under the new
+    /// labels, so that run reports them unknown.
+    relabeled: bool,
     /// The documents loaded since the last removal ([`document_key`]).
     #[cfg(feature = "io")]
     loaded: Documents,
@@ -278,6 +286,7 @@ impl Reasoner {
             counters: Counters::default(),
             track: false,
             changes: None,
+            relabeled: false,
             #[cfg(feature = "io")]
             loaded: Documents::default(),
         }
@@ -359,6 +368,9 @@ impl Reasoner {
         if self.loaded.contains(key) {
             return Ok(());
         }
+        // The first document switches inserted look-alike labels (a failed
+        // load too: the document is started before it is parsed).
+        self.relabeled |= self.terms.relabels_on_first_document();
         let mut triples = Vec::new();
         crate::io::parse_on(
             &self.workers,
@@ -581,6 +593,7 @@ impl Reasoner {
         self.diagnostics.clear();
         self.counters.clear();
         self.changes = None;
+        self.relabeled = false;
         self.state = State::Full;
     }
 
@@ -1046,7 +1059,13 @@ impl Reasoner {
         if tracked && cancel.is_some_and(Cancel::check) {
             return None;
         }
-        self.changes = recorded;
+        // Changes recorded across a relabelling would name inserted blank
+        // nodes under labels the embedder never saw: unknown.
+        self.changes = if std::mem::take(&mut self.relabeled) {
+            None
+        } else {
+            recorded
+        };
         Some(rounds)
     }
 

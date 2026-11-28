@@ -309,7 +309,7 @@ impl Dictionary {
     /// shaped like a document label. Reads every term; false at once when a
     /// document is started. For a user of the dictionary that must forget
     /// what it handed out under the old labels (a run's recorded changes).
-    #[cfg_attr(not(test), allow(dead_code))] // for the reasoner's changes, next
+    #[cfg_attr(not(feature = "io"), allow(dead_code))] // the reasoner's loads
     pub(crate) fn relabels_on_first_document(&self) -> bool {
         if self.documents > 0 {
             return false;
