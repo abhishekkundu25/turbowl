@@ -44,12 +44,12 @@
 //! Both reasoners track their changes (`Reasoner::track_changes`): after
 //! each run, where `Reasoner::last_changes` knows them, the closure before
 //! without the removed triples and with the added ones must be the closure
-//! after, each added triple new and each removed one old, and the two
-//! reasoners must give the same changes in the same order. With `equality`
-//! off, no two terms are ever equal, so they must be known whenever the
-//! closure before held a triple. (With it on, a class made or undone makes
-//! them unknown, and two literals made equal leave no RDF triple to see it
-//! by.)
+//! after, each added triple new and each removed one old, each listed
+//! once, and the two reasoners must give the same changes in the same
+//! order. With `equality` off, no two terms are ever equal, so they must be
+//! known whenever the closure before held a triple. (With it on, a class
+//! made or undone makes them unknown, and two literals made equal leave no
+//! RDF triple to see it by.)
 //!
 //! Each iteration also cancels (CHAOS_CANCEL=0 turns it off, to measure
 //! it): one of its runs is first cancelled at a check drawn from a stream of
@@ -437,20 +437,40 @@ fn changes(before: &HashSet<Triple>, one: &Reasoner, all: &Reasoner) -> Result<(
     if !c.added().eq(d.added()) || !c.removed().eq(d.removed()) {
         return Err("the changes differ between one thread and all cores".into());
     }
+    exact(before, &added, &removed, &after)
+}
+
+/// Checks that `added` and `removed`, each triple listed once, take the
+/// closure `before` to `after`.
+fn exact(
+    before: &HashSet<Triple>,
+    added: &[Triple],
+    removed: &[Triple],
+    after: &HashSet<Triple>,
+) -> Result<(), String> {
     if let Some(t) = added.iter().find(|t| before.contains(t)) {
         return Err(format!("an added triple was in the closure before: {t}"));
     }
     if let Some(t) = removed.iter().find(|t| !before.contains(t)) {
         return Err(format!("a removed triple was not in the closure before: {t}"));
     }
+    // Each removed triple was in the closure before and each added one was
+    // not: a remove or an insert that changes nothing is a triple listed
+    // twice.
     let mut expected = before.clone();
-    for t in &removed {
-        expected.remove(t);
+    for t in removed {
+        if !expected.remove(t) {
+            return Err(format!("a removed triple is listed twice: {t}"));
+        }
     }
-    expected.extend(added.iter().cloned());
-    if expected.len() != before.len() - removed.len() + added.len() || expected != after {
+    for t in added {
+        if !expected.insert(t.clone()) {
+            return Err(format!("an added triple is listed twice: {t}"));
+        }
+    }
+    if expected != *after {
         let missing: Vec<String> = after.difference(&expected).map(ToString::to_string).collect();
-        let extra: Vec<String> = expected.difference(&after).map(ToString::to_string).collect();
+        let extra: Vec<String> = expected.difference(after).map(ToString::to_string).collect();
         return Err(format!(
             "the changes ({} added, {} removed) do not give the closure after: missing {missing:?}, extra {extra:?}",
             added.len(),
@@ -776,6 +796,27 @@ fn incremental_runs_match_a_full_run_0() {
 #[test]
 fn incremental_runs_match_a_full_run_1() {
     run("incremental", INCREMENTAL_SEED, 1, incremental);
+}
+
+/// A change listed twice is rejected: in `added` and in `removed` at once,
+/// the two counts cancel, so the closure's size alone does not see it.
+#[test]
+fn a_change_listed_twice_is_rejected() {
+    let t = |s: &str| {
+        let n = |x: &str| oxrdf::NamedNode::new(format!("http://example.org/{x}")).unwrap();
+        Triple::new(n(s), n("p"), n("o"))
+    };
+    let before: HashSet<Triple> = [t("a"), t("b")].into();
+    let after: HashSet<Triple> = [t("a"), t("c")].into();
+    assert_eq!(exact(&before, &[t("c")], &[t("b")], &after), Ok(()));
+    let twice = exact(&before, &[t("c"), t("c")], &[t("b"), t("b")], &after);
+    assert!(twice.is_err(), "{twice:?}");
+    for (added, removed) in [
+        (vec![t("c"), t("c")], vec![t("b")]),
+        (vec![t("c")], vec![t("b"), t("b")]),
+    ] {
+        assert!(exact(&before, &added, &removed, &after).is_err());
+    }
 }
 
 /// The shards cover `0..iters` once, and CHAOS_ONLY picks one shard.

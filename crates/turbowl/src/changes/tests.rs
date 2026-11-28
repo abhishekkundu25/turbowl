@@ -3,14 +3,11 @@
 //! known, known in every case the interface promises, and the same at any
 //! thread count.
 
-use crate::{Format, Reasoner, Switch, Switches, Threads, profile};
-use oxrdf::Triple;
+use crate::{Reasoner, Switch, Switches, Threads, profile};
+use oxrdf::{NamedNode, Triple};
 use std::collections::{BTreeSet, HashSet};
 
-const PREFIXES: &str = "@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
-@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
-@prefix owl: <http://www.w3.org/2002/07/owl#> .
-@prefix ex: <http://example.org/> .\n";
+const RDF_TYPE: &str = "http://www.w3.org/1999/02/22-rdf-syntax-ns#type";
 
 /// A schema with a class hierarchy, a domain and a range, a transitive
 /// property and a disjointness.
@@ -19,9 +16,45 @@ const SCHEMA: &str = "ex:Dog rdfs:subClassOf ex:Animal . ex:Animal rdfs:subClass
     ex:part a owl:TransitiveProperty .
     ex:Dog owl:disjointWith ex:Cat .";
 
+/// The triples of `text`, statements of prefixed names (`rdf:`, `rdfs:`,
+/// `owl:`, `ex:`) and `a`, ended by `.` or continued by `;`, each token
+/// spaced: the fixtures need no parser, so they build without `io`.
+fn parse(text: &str) -> Vec<Triple> {
+    let iri = |name: &str| {
+        if name == "a" {
+            return NamedNode::new_unchecked(RDF_TYPE);
+        }
+        let (prefix, local) = name.split_once(':').expect("a prefixed name");
+        let namespace = match prefix {
+            "rdf" => "http://www.w3.org/1999/02/22-rdf-syntax-ns#",
+            "rdfs" => "http://www.w3.org/2000/01/rdf-schema#",
+            "owl" => "http://www.w3.org/2002/07/owl#",
+            "ex" => "http://example.org/",
+            _ => panic!("no prefix {prefix}"),
+        };
+        NamedNode::new(format!("{namespace}{local}")).unwrap()
+    };
+    let (mut out, mut terms) = (Vec::new(), Vec::new());
+    for token in text.split_whitespace() {
+        if token == "." || token == ";" {
+            let [s, p, o]: [NamedNode; 3] = std::mem::take(&mut terms)
+                .try_into()
+                .expect("a statement of three terms");
+            out.push(Triple::new(s.clone(), p, o));
+            if token == ";" {
+                terms.push(s);
+            }
+        } else {
+            terms.push(iri(token));
+        }
+    }
+    assert!(terms.is_empty(), "a statement without its end");
+    out
+}
+
 fn triples(text: &str) -> Vec<Triple> {
     let mut r = Reasoner::with_switches(Switches::default());
-    r.load_str(&format!("{PREFIXES}{text}"), Format::Turtle, None).unwrap();
+    r.insert(parse(text).iter().map(Triple::as_ref));
     // Their base, read back as triples: the closure minus the inferred.
     let inferred: HashSet<Triple> = {
         r.reason();
@@ -342,4 +375,159 @@ fn sames(r: &Reasoner) -> bool {
         t.predicate.as_str() == "http://www.w3.org/2002/07/owl#sameAs"
             && oxrdf::Term::from(t.subject.clone()) != t.object
     })
+}
+
+/// A full run's diff skips the equal blocks of a table whole (32 pairs in
+/// `Job::run`). Only a run whose table both loses and gains pairs in one
+/// block can be wronged by a skip that sees too little of the block, so
+/// tables of many blocks get such runs: an instance moved from one branch
+/// of a class tree to the other (the same subject loses one branch's types
+/// and gains the other's), in the first, a middle and the last full block
+/// of `rdf:type`, then at random with insertions (incremental runs) and
+/// removals (full runs) of instances and of the links of a transitive
+/// chain. Each run is checked by [`run`], at one thread and with every
+/// round on all cores.
+#[test]
+fn full_runs_over_tables_of_many_blocks_are_exact() {
+    const INSTANCES: usize = 300;
+    const LINKS: usize = 48;
+    let mut rng: u64 = 0xB10C_5C1F;
+    let mut next = |n: usize| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        (rng % n as u64) as usize
+    };
+    // Two branches of four classes under ex:Top.
+    let mut schema = String::from("ex:part a owl:TransitiveProperty . ");
+    for b in ["A", "B"] {
+        for l in 0..3 {
+            schema += &format!("ex:{b}{l} rdfs:subClassOf ex:{b}{} . ", l + 1);
+        }
+        schema += &format!("ex:{b}3 rdfs:subClassOf ex:Top . ");
+    }
+    let typed = |i: usize, class: (usize, usize)| parse(&format!("ex:i{i} a ex:{}{} .", ["A", "B"][class.0], class.1));
+    let link = |a: usize, b: usize| parse(&format!("ex:n{a} ex:part ex:n{b} ."));
+    // Each instance's class (branch, level), and the chain's links.
+    let mut classes: Vec<Option<(usize, usize)>> = (0..INSTANCES).map(|i| Some((i % 2, 0))).collect();
+    let mut links: Vec<(usize, usize)> = (0..LINKS).map(|a| (a, a + 1)).collect();
+    // A link forward along the chain, kept once.
+    let new_link = |links: &mut Vec<(usize, usize)>, next: &mut dyn FnMut(usize) -> usize| {
+        let a = next(LINKS);
+        let l = (a, a + 1 + next(LINKS - a));
+        if !links.contains(&l) {
+            links.push(l);
+        }
+        l
+    };
+    let mut base = parse(&schema);
+    for (i, class) in classes.iter().enumerate() {
+        base.extend(typed(i, class.unwrap()));
+    }
+    for &(a, b) in &links {
+        base.extend(link(a, b));
+    }
+    let mut one = tracked(Switches::default());
+    one.set_threads(Threads::ONE);
+    let mut all = tracked(Switches::default());
+    all.set_threads(Threads::ALL.every_round());
+    for r in [&mut one, &mut all] {
+        r.insert(base.iter().map(Triple::as_ref));
+        r.reason();
+    }
+    let count = |p: &str| one.triples().filter(|t| t.predicate.as_str() == p).count();
+    // A few vocabulary types first (`owl:Thing a owl:Class`, ex:part's),
+    // then five per instance (its branch and ex:Top), in interning order.
+    let types = count(RDF_TYPE);
+    let head = types - 5 * INSTANCES;
+    assert!((1..=4).contains(&head), "{types} types");
+    assert_eq!(count("http://example.org/part"), LINKS * (LINKS + 1) / 2);
+    let mut mixed = 0;
+    let mut step = |remove: Vec<Triple>, add: Vec<Triple>| {
+        for r in [&mut one, &mut all] {
+            r.remove(remove.iter().map(Triple::as_ref));
+            r.insert(add.iter().map(Triple::as_ref));
+            assert!(run(r), "no owl:sameAs: the changes are known");
+        }
+        let (a, b) = (one.last_changes().unwrap(), all.last_changes().unwrap());
+        assert!(
+            a.added().eq(b.added()) && a.removed().eq(b.removed()),
+            "the same on both"
+        );
+        mixed += usize::from(a.added().len() > 0 && a.removed().len() > 0);
+    };
+    let moved = |classes: &mut [Option<(usize, usize)>], i: usize, level: usize| {
+        let was = classes[i].unwrap();
+        let now = (1 - was.0, level);
+        classes[i] = Some(now);
+        (typed(i, was), typed(i, now))
+    };
+    // Instance 2's types in the first block, 148's in a middle one, 290's
+    // in the last full one (the pairs after it are compared one by one),
+    // none at a block's end.
+    let pinned = [2, 148, 290];
+    let last = types / 32 - 1;
+    for (i, block) in pinned.into_iter().zip([0, 23, last]) {
+        let (first, end) = (head + 5 * i, head + 5 * i + 4);
+        assert_eq!((first / 32, end / 32), (block, block), "instance {i}");
+        assert!(
+            !first.is_multiple_of(32) && !(end + 1).is_multiple_of(32),
+            "instance {i}"
+        );
+    }
+    for i in pinned {
+        let (remove, add) = moved(&mut classes, i, 0);
+        step(remove, add);
+    }
+    // The three back in one run.
+    let (mut remove, mut add) = (Vec::new(), Vec::new());
+    for i in pinned {
+        let (r, a) = moved(&mut classes, i, 0);
+        remove.extend(r);
+        add.extend(a);
+    }
+    step(remove, add);
+    for _ in 0..40 {
+        let i = next(classes.len());
+        let (remove, add) = match (next(6), classes[i]) {
+            // A new instance, at the end of the table: incremental.
+            (0, _) => {
+                let class = (next(2), next(4));
+                classes.push(Some(class));
+                (Vec::new(), typed(classes.len() - 1, class))
+            }
+            // An instance without a class gets one: incremental.
+            (_, None) => {
+                classes[i] = Some((next(2), next(4)));
+                (Vec::new(), typed(i, classes[i].unwrap()))
+            }
+            // A link, maybe one already inferred: incremental.
+            (1, _) => {
+                let (a, b) = new_link(&mut links, &mut next);
+                (Vec::new(), link(a, b))
+            }
+            // An instance loses its class: a full run.
+            (2, Some(class)) => {
+                classes[i] = None;
+                (typed(i, class), Vec::new())
+            }
+            // A link goes: a full run.
+            (3, _) if !links.is_empty() => {
+                let (a, b) = links.swap_remove(next(links.len()));
+                (link(a, b), Vec::new())
+            }
+            // A link goes and another comes: a full run, the chain's pairs
+            // lost and gained.
+            (4, _) if !links.is_empty() => {
+                let (a, b) = links.swap_remove(next(links.len()));
+                let (c, d) = new_link(&mut links, &mut next);
+                (link(a, b), link(c, d))
+            }
+            // An instance moves to the other branch: a full run, its types
+            // lost and gained.
+            _ => moved(&mut classes, i, next(4)),
+        };
+        step(remove, add);
+    }
+    assert!(mixed >= 10, "{mixed} runs both lost and gained");
 }
