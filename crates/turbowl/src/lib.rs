@@ -201,6 +201,51 @@
 //! - [`profile::cancel_after`]: a handle that trips itself at its n-th
 //!   check, for chaos and the tests.
 //!
+//! # Changes
+//!
+//! An embedder that keeps its own copy of the closure (a database's
+//! inferred layer) can ask what a run changed in it instead of reading it
+//! whole: [`Reasoner::track_changes`] turns recording on, and after each
+//! run [`Reasoner::last_changes`] gives the triples the run added to the
+//! closure and those it removed ([`Changes`]), or `None` when they are not
+//! known and the closure must be read again.
+//!
+//! ```
+//! use oxrdf::{NamedNode, Triple, vocab::rdf};
+//! use turbowl::{Format, Reasoner};
+//! let mut r = Reasoner::new();
+//! r.track_changes(true);
+//! r.load_str("@prefix ex: <http://example.org/> .
+//!             @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+//!             ex:Dog rdfs:subClassOf ex:Animal .", Format::Turtle, None).unwrap();
+//! r.reason();
+//! let ex = |l: &str| NamedNode::new_unchecked(format!("http://example.org/{l}"));
+//! r.insert([Triple::new(ex("rex"), rdf::TYPE, ex("Dog")).as_ref()]);
+//! r.reason();
+//! let changes = r.last_changes().unwrap();
+//! assert!(changes.added().any(|t| t == Triple::new(ex("rex"), rdf::TYPE, ex("Animal"))));
+//! assert_eq!(changes.removed().count(), 0);
+//! ```
+//!
+//! The changes are known after an incremental run that made no two terms
+//! equal, where recording them costs what changed, and after a full run
+//! whose `owl:sameAs` classes are those of the run before, with the same
+//! representatives (no `owl:sameAs` at all included; the same classes
+//! rebuilt around other representatives give `None`), where it costs one
+//! pass over the old and new stored closures, predicate by predicate, in
+//! term ids, without decoding a term.
+//! With the switch `trivial`, both also walk the list of terms that are
+//! `owl:sameAs` themselves on read. A tracked full run keeps the old store
+//! until it ends, so tracking is off by default. Read the changes after
+//! every run: the next run replaces them. `src/changes.rs` says what is
+//! recorded and when it is not known.
+//!
+//! The interface gained [`Reasoner::track_changes`],
+//! [`Reasoner::last_changes`] and [`Changes`] for one adapter, TurboKG,
+//! whose commits apply a run's changes to the inferred layer of a snapshot;
+//! reading the whole closure back cost it O(closure) per commit. They are
+//! kept out of the CLI and Python.
+//!
 //! # Counters
 //!
 //! [`Reasoner::profile`] tells what the last run did and what the reasoner
@@ -242,6 +287,7 @@
 //! rule families) is internal: see `CONTEXT.md` for the words.
 
 mod cancel;
+mod changes;
 mod diagnostics;
 mod engine;
 mod error;
@@ -259,6 +305,7 @@ mod term;
 mod threads;
 
 pub use cancel::Cancel;
+pub use changes::Changes;
 pub use diagnostics::{Diagnostic, Severity};
 pub use error::Error;
 pub use explain::{ExplainCache, Explainer, Goal, Proof, Reason, Statement, Step};

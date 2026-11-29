@@ -6,6 +6,8 @@
 //! from another thread or a deadline).
 
 use oxrdf::{NamedNode, Triple};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use turbowl::{Cancel, Diagnostic, Error, Format, Reasoner, Switches, profile};
 
@@ -176,9 +178,14 @@ fn a_full_run_cancelled_at_any_check_keeps_nothing() {
 fn an_incremental_run_cancelled_at_any_check_keeps_nothing() {
     for switches in [Switches::default(), Switches::complete()] {
         // MORE merges a vocabulary term, so the run restarts from the base.
-        for more in [MORE, "ex:w ex:p ex:x . ex:n5 ex:t ex:n6 ."] {
+        // Tracked, the run also checks while it records its changes.
+        for (more, track) in [MORE, "ex:w ex:p ex:x . ex:n5 ex:t ex:n6 ."]
+            .into_iter()
+            .flat_map(|more| [(more, false), (more, true)])
+        {
             let prepare = || {
                 let mut r = Reasoner::with_switches(switches);
+                r.track_changes(track);
                 load(&mut r, TEXT);
                 r.reason();
                 load(&mut r, more);
@@ -192,15 +199,19 @@ fn an_incremental_run_cancelled_at_any_check_keeps_nothing() {
 #[test]
 fn a_run_after_a_removal_cancelled_at_any_check_keeps_nothing() {
     let removed = Triple::new(ex("x"), ex("p"), ex("y"));
-    let prepare = || {
-        let mut r = Reasoner::new();
-        load(&mut r, TEXT);
-        r.reason();
-        r.remove([removed.as_ref()]);
-        r
-    };
     let without = TEXT.replace("ex:x ex:p ex:y . ", "");
-    assert!(cancel_at_every_check(Switches::default(), &[&without], prepare) > 0);
+    // Tracked, the run also checks while it records its changes.
+    for track in [false, true] {
+        let prepare = || {
+            let mut r = Reasoner::new();
+            r.track_changes(track);
+            load(&mut r, TEXT);
+            r.reason();
+            r.remove([removed.as_ref()]);
+            r
+        };
+        assert!(cancel_at_every_check(Switches::default(), &[&without], prepare) > 0);
+    }
 }
 
 /// A run cancelled from another thread stops within its longest round and
@@ -489,5 +500,152 @@ fn a_deadline_stops_a_proof_through_a_long_list() {
         assert_eq!(explain(&explainer, &Cancel::new()).unwrap(), Some(proof));
         let built = start.elapsed();
         stopped_at(built / 5, |cancel| explain(&explainer, cancel));
+    }
+}
+
+/// `ex:s{i} ex:p ex:o` for `i` in `range`.
+fn rows(range: std::ops::Range<usize>) -> Vec<Triple> {
+    range
+        .map(|i| Triple::new(ex(&format!("s{i}")), ex("p"), ex("o")))
+        .collect()
+}
+
+/// A reasoner of `ex:p rdfs:domain ex:C`, `ex:o owl:sameAs ex:o2` and
+/// 40,000 rows, reasoned, then half the rows removed (a full run to do) or
+/// 40,000 rows more inserted (an incremental run): a run whose changes, each
+/// row two triples, take a while to record and expand.
+fn tracked_run(removal: bool, track: bool) -> Reasoner {
+    let mut r = Reasoner::new();
+    load(&mut r, "ex:p rdfs:domain ex:C . ex:o owl:sameAs ex:o2 .");
+    r.insert(rows(0..40_000).iter().map(Triple::as_ref));
+    r.reason();
+    r.track_changes(track);
+    if removal {
+        r.remove(rows(0..20_000).iter().map(Triple::as_ref));
+    } else {
+        r.insert(rows(40_000..80_000).iter().map(Triple::as_ref));
+    }
+    r
+}
+
+/// The checks the run of `r` makes, none of which cancels it.
+fn checks_made(mut r: Reasoner) -> usize {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let counted = Arc::clone(&calls);
+    let cancel = Cancel::with_check(move || {
+        counted.fetch_add(1, Ordering::Relaxed);
+        false
+    });
+    r.reason_cancellable(&cancel).unwrap();
+    calls.load(Ordering::Relaxed)
+}
+
+/// A handle tripped by its own function at call `at` (1: the first), which
+/// says false: as if another thread cancelled just after that check.
+fn tripped_after(at: usize) -> Cancel {
+    let slot: Arc<OnceLock<Cancel>> = Arc::default();
+    let handle = Arc::clone(&slot);
+    let calls = AtomicUsize::new(0);
+    let cancel = Cancel::with_check(move || {
+        if calls.fetch_add(1, Ordering::Relaxed) + 1 == at {
+            handle.get().expect("the handle is set").cancel();
+        }
+        false
+    });
+    slot.set(cancel.clone()).expect("set once");
+    cancel
+}
+
+/// A cancel that arrives after the last check of the rounds, while a
+/// tracked run records its changes, cancels the run: it never ends in
+/// success with changes, and the run after equals one never cancelled.
+#[test]
+fn a_cancel_while_a_tracked_run_records_its_changes_cancels_it() {
+    for removal in [true, false] {
+        // An untracked run's checks are the rounds' (and one after them);
+        // a tracked run makes them too before it records.
+        let last = checks_made(tracked_run(removal, false));
+        let mut expected = tracked_run(removal, true);
+        expected.reason();
+        let expected = (
+            sorted(&expected),
+            expected.last_changes().map(|c| c.added().len() + c.removed().len()),
+        );
+        assert!(
+            expected.1.is_some_and(|n| n >= 60_000),
+            "known and large: {:?}",
+            expected.1
+        );
+
+        let mut r = tracked_run(removal, true);
+        let cancel = tripped_after(last);
+        let result = r.reason_cancellable(&cancel);
+        assert!(cancel.is_cancelled());
+        assert!(
+            matches!(result, Err(Error::Cancelled)),
+            "removal {removal}: {:?}, changes {:?}",
+            result.as_ref().map(|s| s.rounds),
+            r.last_changes().map(|c| (c.added().len(), c.removed().len()))
+        );
+        assert!(r.last_changes().is_none(), "removal {removal}: no changes published");
+        assert_eq!(r.triples().count(), 0, "removal {removal}: no partial closure");
+        r.reason();
+        assert!(sorted(&r) == expected.0, "removal {removal}: the run after the cancel");
+        assert!(
+            r.last_changes().is_none(),
+            "removal {removal}: after a cancel every triple is new"
+        );
+
+        // Each check the recording makes cancels the run (the diff, the
+        // expansion, the publish); a handle that outlasts them all does not.
+        let tracked = checks_made(tracked_run(removal, true));
+        assert!(
+            tracked > last + 4,
+            "removal {removal}: {tracked} checks, {last} untracked"
+        );
+        for k in last..=tracked {
+            let mut r = tracked_run(removal, true);
+            let result = r.reason_cancellable(&profile::cancel_after(k));
+            let changes = r.last_changes().map(|c| c.added().len() + c.removed().len());
+            if k < tracked {
+                assert!(matches!(result, Err(Error::Cancelled)), "removal {removal}, check {k}");
+                assert!(changes.is_none(), "removal {removal}, check {k}");
+            } else {
+                assert!(result.is_ok(), "removal {removal}, check {k}");
+                assert_eq!(changes, expected.1, "removal {removal}, check {k}");
+            }
+        }
+    }
+}
+
+/// A tracked run checks the handle while it records its changes too, and
+/// calls its function on the thread that reasons only, at any thread count.
+#[test]
+fn a_tracked_run_checks_while_it_records_on_the_thread_that_reasons() {
+    for removal in [true, false] {
+        let untracked = checks_made(tracked_run(removal, false));
+        for threads in [turbowl::Threads::ONE, turbowl::Threads::ALL] {
+            let mut r = tracked_run(removal, true);
+            r.set_threads(threads);
+            let seen: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
+            let record = Arc::clone(&seen);
+            let cancel = Cancel::with_check(move || {
+                record.lock().unwrap().push(std::thread::current().id());
+                false
+            });
+            r.reason_cancellable(&cancel).unwrap();
+            assert!(r.last_changes().is_some(), "removal {removal}: known");
+            let seen = seen.lock().unwrap();
+            assert!(
+                seen.len() > untracked,
+                "removal {removal}, {threads:?}: {} checks tracked, {untracked} untracked",
+                seen.len()
+            );
+            let me = std::thread::current().id();
+            assert!(
+                seen.iter().all(|&id| id == me),
+                "removal {removal}, {threads:?}: another thread"
+            );
+        }
     }
 }

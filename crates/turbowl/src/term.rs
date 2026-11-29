@@ -24,7 +24,10 @@
 //! On output a blank node of a document is labelled `<label>_<document>`,
 //! and one from no document (inserted by a caller) keeps its label, so
 //! distinct blank nodes always get distinct labels
-//! ([`Dictionary::write_blank_label`] has the rule).
+//! ([`Dictionary::write_blank_label`] has the rule). Until a document is
+//! started a caller's label is written exactly as given; from the first
+//! document on, one shaped like a document label gets `_0`
+//! ([`Dictionary::new_document`] rewrites the triple terms that hold one).
 //!
 //! Layout, for speed: all term text lives in one arena `String`; an entry
 //! per term holds its range, its kind and one 32-bit field (the document of a
@@ -179,6 +182,8 @@ pub(crate) struct Dictionary {
     /// Open addressing, linear probing, at most three quarters full
     /// ([`over_full`]): `hash << 32 | id`.
     slots: Vec<u64>,
+    /// The documents started. While it is 0, a caller's blank node is
+    /// written with its label as given ([`Self::write_blank_label`]).
     documents: u32,
     /// Each triple term's id and its owned triple, in id order: what
     /// [`Self::term`] and [`Self::to_oxrdf_ref`] give back for it.
@@ -279,10 +284,94 @@ impl Dictionary {
     }
 
     /// Starts a document: its blank nodes are its own.
+    ///
+    /// The first one switches the rule [`Self::write_blank_label`] writes a
+    /// caller's blank node by: a label shaped like a document label (`b_1`),
+    /// written as given until now, is written with `_0` (`b_1_0`) from now
+    /// on, for as long as the dictionary lives. A triple term holding such
+    /// a label is rewritten the same way here, so that it stays apart from
+    /// a document's look-alike term (its key is its written text). The
+    /// switch happens when the document starts, whether or not its parse
+    /// then succeeds.
     #[cfg_attr(not(feature = "io"), allow(dead_code))] // the parser uses it
     pub(crate) fn new_document(&mut self) -> DocId {
+        #[cfg(feature = "rdf-12")]
+        if self.documents == 0 {
+            self.escape_callers_triples();
+        }
         self.documents += 1;
         DocId(self.documents)
+    }
+
+    /// True when starting the first document would change how a term
+    /// already interned is written: no document is started yet and a
+    /// caller's blank node, alone or inside a triple term, has a label
+    /// shaped like a document label. Reads every term; false at once when a
+    /// document is started. For a user of the dictionary that must forget
+    /// what it handed out under the old labels (a run's recorded changes).
+    #[cfg_attr(not(feature = "io"), allow(dead_code))] // the reasoner's loads
+    pub(crate) fn relabels_on_first_document(&self) -> bool {
+        if self.documents > 0 {
+            return false;
+        }
+        let blank = |e: &Entry| {
+            e.tag() == TAG_BLANK && e.aux == DocId::NONE.0 && looks_like_document_label(&self.text[e.range()])
+        };
+        #[cfg(feature = "rdf-12")]
+        if self
+            .triples
+            .iter()
+            .any(|(_, t)| written_triple(t.as_ref(), DocId::NONE, true) != *t)
+        {
+            return true;
+        }
+        self.entries.iter().any(blank)
+    }
+
+    /// Rewrites each triple term interned before the first document, whose
+    /// blank nodes are a caller's written as given, as the rule with
+    /// documents writes them (`b_1` to `b_1_0`), and re-keys the changed
+    /// ones. The rewrite is one to one, so no two terms meet.
+    #[cfg(feature = "rdf-12")]
+    #[cold]
+    fn escape_callers_triples(&mut self) {
+        let mut changed = rustc_hash::FxHashMap::default();
+        for (id, triple) in &mut self.triples {
+            let escaped = written_triple(triple.as_ref(), DocId::NONE, true);
+            if escaped == *triple {
+                continue;
+            }
+            let key = escaped.to_string();
+            assert!(
+                key.len() <= MAX_TERM_BYTES,
+                "a term is longer than {MAX_TERM_BYTES} bytes"
+            );
+            let start = self.text.len() as u64;
+            self.text.push_str(&key);
+            self.entries[id.index()] = Entry {
+                start: start | (TAG_TRIPLE << TAG_SHIFT),
+                len: key.len() as u32,
+                aux: 0,
+            };
+            changed.insert(id.0, hash(TAG_TRIPLE, 0, &key, ""));
+            *triple = escaped;
+        }
+        if changed.is_empty() {
+            return;
+        }
+        let size = self.slots.len();
+        let old = std::mem::replace(&mut self.slots, vec![EMPTY; size]);
+        let mask = self.slots.len() - 1;
+        for slot in old.into_iter().filter(|&s| s != EMPTY) {
+            let id = slot as u32;
+            let h = changed.get(&id).map_or((slot >> 32) as u32, |&h| h);
+            let mut i = h as usize & mask;
+            while self.slots[i] != EMPTY {
+                assert!(!self.same_entry(self.slots[i] as u32, id), "the rewrite met a term");
+                i = (i + 1) & mask;
+            }
+            self.slots[i] = (u64::from(h) << 32) | u64::from(id);
+        }
     }
 
     /// The id of an IRI, interned if new.
@@ -349,7 +438,7 @@ impl Dictionary {
     /// depth, belong to `doc`.
     #[cfg(feature = "rdf-12")]
     pub(crate) fn intern_triple(&mut self, triple: TripleRef<'_>, doc: DocId) -> TermId {
-        self.intern_written_triple(written_triple(triple, doc))
+        self.intern_written_triple(written_triple(triple, doc, self.documents > 0))
     }
 
     /// The id of a triple term whose blank nodes carry their written labels
@@ -404,7 +493,7 @@ impl Dictionary {
                 }
             },
             #[cfg(feature = "rdf-12")]
-            TermRef::Triple(t) => self.get_written_triple(written_triple(t.as_ref(), doc).as_ref()),
+            TermRef::Triple(t) => self.get_written_triple(written_triple(t.as_ref(), doc, self.documents > 0).as_ref()),
         }
     }
 
@@ -474,24 +563,31 @@ impl Dictionary {
     /// - A blank node from no document ([`DocId::NONE`], inserted by a
     ///   caller) keeps its label, so inserting a triple and reading the
     ///   closure gives the label back.
-    /// - Except when that label already looks like a document label (it ends
-    ///   in `_` and digits, as `b_1` does): it is then written with `_0`
-    ///   appended (`b_1_0`). No document label ends in `_0` (documents are
-    ///   numbered from 1), so such a node never takes a document node's label.
+    /// - Except, once a document is started ([`Self::new_document`]), when
+    ///   that label already looks like a document label (it ends in `_` and
+    ///   digits, as `b_1` does): it is then written with `_0` appended
+    ///   (`b_1_0`). No document label ends in `_0` (documents are numbered
+    ///   from 1), so such a node never takes a document node's label. Before
+    ///   the first document there is no document label to keep apart from,
+    ///   and every caller's label is written exactly as given.
     ///
     /// Distinct blank nodes get distinct labels, valid in every format.
     pub(crate) fn write_blank_label(&self, id: TermId, out: &mut String) {
         out.clear();
         if let Term::Blank { doc, label } = self.term(id) {
-            push_written_label(out, doc, label);
+            push_written_label(out, doc, label, self.documents > 0);
         }
     }
 
     /// The id of the blank node that [`Self::write_blank_label`] writes as
     /// `written`, if it is interned: the reverse of its rule, so that a
     /// triple read back from the closure is found again (a document's
-    /// `b_1`, an inserted `b`, an inserted `b_1` written `b_1_0`).
+    /// `b_1`, an inserted `b`, an inserted `b_1` written `b_1_0`; with no
+    /// document started, an inserted node by its label alone).
     pub(crate) fn get_written_blank(&self, written: &str) -> Option<TermId> {
+        if self.documents == 0 {
+            return self.get(TAG_BLANK, DocId::NONE.0, written, "");
+        }
         if let Some(label) = written.strip_suffix("_0")
             && looks_like_document_label(label)
         {
@@ -621,24 +717,26 @@ fn lang_len(language: &str) -> u32 {
 }
 
 /// Appends the label [`Dictionary::write_blank_label`] writes for the blank
-/// node `label` of document `doc`.
-fn push_written_label(out: &mut String, doc: DocId, label: &str) {
+/// node `label` of document `doc`, `started` when the dictionary has
+/// started a document (only a caller's node, of no document, depends on it).
+fn push_written_label(out: &mut String, doc: DocId, label: &str, started: bool) {
     out.push_str(label);
     if doc != DocId::NONE {
         out.push('_');
         push_decimal(out, doc.0);
-    } else if looks_like_document_label(label) {
+    } else if started && looks_like_document_label(label) {
         out.push_str("_0");
     }
 }
 
 /// `triple` with each blank node in it, at any depth, labelled as
-/// [`Dictionary::write_blank_label`] writes a blank node of `doc`.
+/// [`Dictionary::write_blank_label`] writes a blank node of `doc`, in a
+/// dictionary that has (`started`) or has not started a document.
 #[cfg(feature = "rdf-12")]
-fn written_triple(triple: TripleRef<'_>, doc: DocId) -> Triple {
+fn written_triple(triple: TripleRef<'_>, doc: DocId, started: bool) -> Triple {
     let blank = |b: BlankNodeRef<'_>| {
         let mut label = String::with_capacity(b.as_str().len() + 4);
-        push_written_label(&mut label, doc, b.as_str());
+        push_written_label(&mut label, doc, b.as_str(), started);
         BlankNode::new_unchecked(label)
     };
     let subject: oxrdf::NamedOrBlankNode = match triple.subject {
@@ -649,7 +747,7 @@ fn written_triple(triple: TripleRef<'_>, doc: DocId) -> Triple {
         TermRef::NamedNode(n) => n.into_owned().into(),
         TermRef::BlankNode(b) => blank(b).into(),
         TermRef::Literal(l) => l.into_owned().into(),
-        TermRef::Triple(t) => written_triple(t.as_ref(), doc).into(),
+        TermRef::Triple(t) => written_triple(t.as_ref(), doc, started).into(),
     };
     Triple::new(subject, triple.predicate.into_owned(), object)
 }
@@ -1123,6 +1221,59 @@ mod tests {
         }
     }
 
+    /// With no document started there is no document label to keep apart
+    /// from: a caller's blank node is written with its label, whatever its
+    /// shape, and found again by it alone.
+    #[test]
+    fn with_no_document_a_callers_label_is_written_as_given() {
+        let mut d = Dictionary::new();
+        let labels = ["b", "b_1", "b_1_0", "x_0", "_7", "a_10", "b_01", "1"];
+        let ids: Vec<TermId> = labels.iter().map(|l| d.intern_blank(DocId::NONE, l)).collect();
+        let mut written = String::new();
+        for (&label, &id) in labels.iter().zip(&ids) {
+            d.write_blank_label(id, &mut written);
+            assert_eq!(written, label);
+            assert_eq!(d.get_written_blank(label), Some(id), "{label}");
+        }
+        // `b_7_0` is not read as the caller's `b_7`, nor `b_7` as a document's.
+        let b7 = d.intern_blank(DocId::NONE, "b_7");
+        assert_eq!(d.get_written_blank("b_7"), Some(b7));
+        assert_eq!(d.get_written_blank("b_7_0"), None);
+        assert_eq!(d.get_written_blank("c"), None);
+    }
+
+    /// The label of a caller's node shaped like a document label switches
+    /// once, when the first document starts; later documents change nothing.
+    #[test]
+    fn the_first_document_switches_a_callers_look_alike_label() {
+        let mut d = Dictionary::new();
+        let (shaped, plain) = (d.intern_blank(DocId::NONE, "b_1"), d.intern_blank(DocId::NONE, "b"));
+        assert!(d.relabels_on_first_document());
+        let label = |d: &Dictionary, id| {
+            let mut out = String::new();
+            d.write_blank_label(id, &mut out);
+            out
+        };
+        assert_eq!((label(&d, shaped).as_str(), label(&d, plain).as_str()), ("b_1", "b"));
+        let one = d.new_document();
+        assert!(!d.relabels_on_first_document(), "only the first document relabels");
+        let from_one = d.intern_blank(one, "b");
+        assert_eq!(label(&d, shaped), "b_1_0");
+        assert_eq!(label(&d, plain), "b");
+        assert_eq!(label(&d, from_one), "b_1");
+        assert_eq!(d.get_written_blank("b_1_0"), Some(shaped));
+        assert_eq!(d.get_written_blank("b_1"), Some(from_one));
+        d.new_document();
+        assert_eq!(label(&d, shaped), "b_1_0");
+
+        // No look-alike label: starting a document relabels nothing.
+        let mut d = Dictionary::new();
+        d.intern_blank(DocId::NONE, "b");
+        d.intern_blank(DocId::NONE, "b1");
+        d.intern_iri("http://example.org/x_1");
+        assert!(!d.relabels_on_first_document());
+    }
+
     #[test]
     fn a_lang_string_without_a_tag_is_kept_as_it_came() {
         use oxrdf::{Literal, vocab::rdf};
@@ -1559,6 +1710,61 @@ mod tests {
                 panic!("a triple term reads back as one");
             };
             assert_eq!(d.get_written_triple(TripleRef::from(&*read)), Some(a));
+        }
+
+        /// A caller's triple term interned with no document started keeps
+        /// its labels; the first document rewrites them by the rule with
+        /// documents, so that the document's look-alike term is another
+        /// term, and the caller's is still found by its labels as given.
+        #[test]
+        fn the_first_document_switches_a_callers_triple_term() {
+            let mut d = Dictionary::new();
+            let given = triple(
+                BlankNode::new_unchecked("b_1"),
+                triple(ex("s"), BlankNode::new_unchecked("c_1")),
+            );
+            let unshaped = triple(BlankNode::new_unchecked("b"), ex("o"));
+            let caller = d.intern_term(given.as_ref(), DocId::NONE);
+            let other = d.intern_term(unshaped.as_ref(), DocId::NONE);
+            // Enough terms after them that the slots grow and are rebuilt.
+            for i in 0..100 {
+                d.intern_iri(&format!("http://example.org/{i}"));
+            }
+            assert_eq!(d.to_oxrdf(caller), given, "written as given");
+            assert_eq!(d.get_term(given.as_ref(), DocId::NONE), Some(caller));
+            let oxrdf::Term::Triple(read) = d.to_oxrdf(caller) else {
+                panic!("a triple term reads back as one");
+            };
+            assert_eq!(d.get_written_triple(TripleRef::from(&*read)), Some(caller));
+            assert!(d.relabels_on_first_document());
+
+            let one = d.new_document();
+            let look_alike = triple(
+                BlankNode::new_unchecked("b"),
+                triple(ex("s"), BlankNode::new_unchecked("c")),
+            );
+            let from_one = d.intern_term(look_alike.as_ref(), one);
+            assert_ne!(from_one, caller, "two terms");
+            assert_eq!(d.get_term(given.as_ref(), DocId::NONE), Some(caller));
+            assert_eq!(d.get_term(unshaped.as_ref(), DocId::NONE), Some(other));
+            assert_eq!(d.to_oxrdf(other), unshaped);
+            let escaped = triple(
+                BlankNode::new_unchecked("b_1_0"),
+                triple(ex("s"), BlankNode::new_unchecked("c_1_0")),
+            );
+            assert_eq!(d.to_oxrdf(caller), escaped);
+            assert_eq!(d.to_oxrdf(from_one), given, "the document's is written with `_1`");
+            let oxrdf::Term::Triple(read) = escaped else {
+                unreachable!()
+            };
+            assert_eq!(d.get_written_triple(TripleRef::from(&*read)), Some(caller));
+            let oxrdf::Term::Triple(read) = &given else {
+                unreachable!()
+            };
+            assert_eq!(d.get_written_triple(TripleRef::from(&**read)), Some(from_one));
+            for i in 0..100 {
+                assert!(d.get_iri(&format!("http://example.org/{i}")).is_some());
+            }
         }
 
         #[test]

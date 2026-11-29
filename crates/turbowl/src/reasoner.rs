@@ -96,9 +96,13 @@
 //!
 //! Each loaded document has its own blank nodes, written `<label>_<n>` for
 //! the n-th document loaded. Inserted blank nodes belong to no document and
-//! keep their label, so `insert` then `triples()` gives the labels back; a
-//! label that ends in `_` and digits gets `_0` appended, so that it never
-//! takes a document node's label (`Dictionary::write_blank_label`).
+//! keep their label, so `insert` then `triples()` gives the labels back. A
+//! reasoner that never loaded a document writes every inserted label as
+//! given; once a document has been loaded (a failed load counts), a label
+//! that ends in `_` and digits gets `_0` appended, so that it never takes a
+//! document node's label (`Dictionary::write_blank_label`). The first load
+//! switches such labels for every inserted node, earlier ones included, and
+//! the run after it reports its changes unknown ([`Reasoner::last_changes`]).
 //! [`Reasoner::remove`] and [`Reasoner::set_base`] name blank nodes as
 //! `insert` does: they reach inserted blank nodes, not a document's.
 //!
@@ -119,6 +123,7 @@
 //! and what loading checks are in `snapshot.rs`.
 
 use crate::Error;
+use crate::changes::{self, Changes, Recorded};
 use crate::engine::{Canon, Round, Store, Workers};
 use crate::explain::{ExplainCache, Explainer, Proof};
 use crate::profile::{self, Clock, Memory, Parts, Profile, Step};
@@ -202,6 +207,16 @@ pub struct Reasoner {
     /// term's class, sorted.
     diagnostics: Vec<Diagnostic>,
     counters: Counters,
+    /// Whether runs record what they change in the closure
+    /// ([`Reasoner::track_changes`]).
+    track: bool,
+    /// What the last run changed in the closure, when tracked and known
+    /// (`changes.rs`).
+    changes: Option<Recorded>,
+    /// The first load switched inserted blank nodes' look-alike labels to
+    /// the `_0` form: the next run's changes would name them under the new
+    /// labels, so that run reports them unknown.
+    relabeled: bool,
     /// The documents loaded since the last removal ([`document_key`]).
     #[cfg(feature = "io")]
     loaded: Documents,
@@ -269,6 +284,9 @@ impl Reasoner {
             findings: Vec::new(),
             diagnostics: Vec::new(),
             counters: Counters::default(),
+            track: false,
+            changes: None,
+            relabeled: false,
             #[cfg(feature = "io")]
             loaded: Documents::default(),
         }
@@ -307,6 +325,8 @@ impl Reasoner {
             file.rewind().map_err(failed)?;
         }
         let mut key = DocumentKey::new(format, None);
+        // As in `load`: the first document switches inserted look-alike labels.
+        self.relabeled |= self.terms.relabels_on_first_document();
         let mut triples = Vec::new();
         crate::io::parse_reader_on(
             &self.workers,
@@ -350,6 +370,9 @@ impl Reasoner {
         if self.loaded.contains(key) {
             return Ok(());
         }
+        // The first document switches inserted look-alike labels (a failed
+        // load too: the document is started before it is parsed).
+        self.relabeled |= self.terms.relabels_on_first_document();
         let mut triples = Vec::new();
         crate::io::parse_on(
             &self.workers,
@@ -450,13 +473,62 @@ impl Reasoner {
     }
 
     /// Empties the base, the closure and the diagnostics (and the
-    /// dictionary): as new, with the same switches and threads.
+    /// dictionary): as new, with the same switches, threads and tracking
+    /// ([`Reasoner::track_changes`]).
     pub fn clear(&mut self) {
-        let (threads, workers) = (self.threads, self.workers.clone());
+        let (threads, workers, track) = (self.threads, self.workers.clone(), self.track);
         *self = Self::build(self.families, self.switches);
+        self.track = track;
         self.threads = threads;
         self.closure.set_workers(workers.clone());
         self.workers = workers;
+    }
+
+    /// Records, from the next run on, what each run changes in the closure,
+    /// for [`Reasoner::last_changes`]; off (the default) records nothing
+    /// and forgets what was recorded. Off by default because a tracked full
+    /// run keeps the closure before it until it ends, at about twice the
+    /// store's memory, and a tracked incremental run copies and sorts every
+    /// tuple it derives: cheap for a small change, but a tracked bulk load
+    /// can take more than twice as long (indicative). An embedder that will
+    /// not read a run's changes turns tracking off for that run. Not saved
+    /// in a snapshot: a loaded reasoner does not track.
+    pub fn track_changes(&mut self, on: bool) {
+        self.track = on;
+        if !on {
+            self.changes = None;
+        }
+    }
+
+    /// What the last run changed in the closure ([`Changes`]): the triples
+    /// it added and removed, so that an embedder holding the closure of the
+    /// run before applies them instead of reading [`Reasoner::triples`]
+    /// whole. Known after an incremental run, where recording costs what
+    /// changed, and after a full run (a removal, a change of switches)
+    /// whose `owl:sameAs` classes are those of the run before, the case
+    /// with no `owl:sameAs` at all included, where it costs one pass over
+    /// the stored pairs of both closures, in term ids, decoding nothing.
+    /// With the switch `trivial`, either run also walks the list of terms
+    /// `owl:sameAs` themselves on read.
+    ///
+    /// It describes the last run until the next one, whatever the base does
+    /// in between, as the reads do. Read it after every run: each run
+    /// replaces it, and a run of no rounds (nothing to do) changed nothing,
+    /// so its changes are empty.
+    ///
+    /// `None` when the changes are not known, and the closure must be read
+    /// again: tracking was off for the last run ([`Reasoner::track_changes`]),
+    /// the closure before it was empty (the first run, after
+    /// [`Reasoner::clear`] or a cancelled run: every triple is new), there
+    /// was no run since the reasoner was made, cleared or loaded, an
+    /// incremental run made two terms equal that were not (a merge changes
+    /// what unchanged stored triples stand for), or a full run ended with
+    /// other `owl:sameAs` classes than the run before. The classes are
+    /// compared with their representatives: a full run that rebuilds the
+    /// same classes around other representatives (the runs before made
+    /// them in another order) gives `None` too.
+    pub fn last_changes(&self) -> Option<Changes<'_>> {
+        self.changes.as_ref().map(|c| Changes::new(self, c))
     }
 
     /// Runs to the fixpoint: in full, or over what changed since the last
@@ -466,7 +538,10 @@ impl Reasoner {
     }
 
     /// [`Reasoner::reason`], stopped by `cancel`: it is checked before each
-    /// round, so a cancel takes effect when the current round ends.
+    /// round, so a cancel takes effect when the current round ends. A
+    /// tracked run ([`Reasoner::track_changes`]) also checks it while it
+    /// records its changes and before it publishes them, so a cancel then
+    /// cancels the run too.
     ///
     /// A cancelled run keeps no partial result: the reasoner is as loaded
     /// and not yet reasoned. The base is kept, the closure and the
@@ -488,6 +563,9 @@ impl Reasoner {
         let rounds = match self.state {
             State::Current => {
                 self.counters.clear();
+                // Nothing to run, but labels switched by a first load still
+                // make the changes unknown (see `run`).
+                self.changes = (self.track && !std::mem::take(&mut self.relabeled)).then(Recorded::default);
                 Some(0)
             }
             State::Added => self.run(false, cancel),
@@ -518,6 +596,8 @@ impl Reasoner {
         self.findings.clear();
         self.diagnostics.clear();
         self.counters.clear();
+        self.changes = None;
+        self.relabeled = false;
         self.state = State::Full;
     }
 
@@ -849,7 +929,10 @@ impl Reasoner {
             canon: canon.bytes(),
             findings,
             diagnostics: profile::diagnostic_bytes(&self.diagnostics),
-            other: profile::vec_bytes(&self.same_as_itself) + loaded + self.counters.bytes(),
+            other: profile::vec_bytes(&self.same_as_itself)
+                + loaded
+                + self.counters.bytes()
+                + self.changes.as_ref().map_or(0, Recorded::bytes),
         }
     }
 
@@ -907,6 +990,13 @@ impl Reasoner {
             self.findings.clear();
         }
         let merges = if full { 0 } else { self.closure.canon().merges() };
+        // Tracked: the store before a full run, kept aside until it ends,
+        // and the tuples of an incremental run's deltas (until a merge or
+        // a restart makes its changes unknown).
+        self.changes = None;
+        let old = (self.track && full).then(|| std::mem::take(&mut self.closure));
+        let mut new = (self.track && !full).then(Vec::new);
+        let tracked = self.track;
         let mut restarted = false;
         let mut found = Vec::new();
         let mut rounds = 0;
@@ -914,11 +1004,12 @@ impl Reasoner {
             if let Some(canon) = start.take() {
                 self.start(&families, canon);
             }
-            rounds += self.rounds(&families, &mut found, cancel)?;
+            rounds += self.rounds(&families, &mut found, cancel, &mut new, merges)?;
             if !self.closure.restarted() {
                 break;
             }
             restarted = true;
+            new = None;
             start = Some(std::mem::take(&mut self.closure).into_canon());
         }
         if cancel.is_some_and(Cancel::check) {
@@ -933,7 +1024,7 @@ impl Reasoner {
                 .map(|(s, p, o)| weights.of(&self.terms, s, p, o))
                 .sum();
         }
-        self.same_as_itself.clear();
+        let same_as_itself_before = std::mem::take(&mut self.same_as_itself);
         self.same_as_itself_rdf = 0;
         if self.switches.is_on(Switch::Trivial) {
             self.same_as_itself = trivial::same_as_itself(&self.closure, &self.terms);
@@ -956,13 +1047,39 @@ impl Reasoner {
             self.findings.dedup();
             self.diagnostics = diagnostics(&self.findings, canon, &self.terms);
         }
+        let (before, after) = (&same_as_itself_before, &self.same_as_itself);
+        let recorded = match (old, new) {
+            (Some(old), _) => changes::full(&old, before, &self.closure, after, &self.terms, &self.workers, cancel),
+            (None, Some(new)) if !merged => {
+                changes::incremental(new, before, after, &self.closure, &self.terms, cancel).map(Some)
+            }
+            _ => Ok(None),
+        };
+        // A tracked run checks once more before it publishes its changes: a
+        // cancel that came while they were recorded cancels the run.
+        let Ok(recorded) = recorded else {
+            return None;
+        };
+        if tracked && cancel.is_some_and(Cancel::check) {
+            return None;
+        }
+        // Changes recorded across a relabelling would name inserted blank
+        // nodes under labels the embedder never saw: unknown.
+        self.changes = if std::mem::take(&mut self.relabeled) {
+            None
+        } else {
+            recorded
+        };
         Some(rounds)
     }
 
     /// A fresh store with `canon`'s classes, holding the facts of
     /// `families` (those that are on) and the base.
     fn start(&mut self, families: &[&Family], canon: Canon) {
-        // The old closure is dropped before the new one fills.
+        // The store this replaces is dropped before the new one fills: the
+        // closure of the run before, or what a restart left. A tracked full
+        // run took the closure before it aside first, to diff it at the
+        // end, so it holds both until then.
         self.closure = Store::with_canon(canon);
         self.closure.set_workers(self.workers.clone());
         self.rdf = 0;
@@ -986,11 +1103,18 @@ impl Reasoner {
     /// Runs `families` (those that are on) on the store to its fixpoint (or
     /// to a restart), pushing the findings to `found` and the counters.
     /// Returns the rounds; `None` when `cancel` stopped it.
+    ///
+    /// With `new`, each round's delta is copied to it: the tuples new in
+    /// the store, which an incremental run's changes are made of. Once the
+    /// canon made more merges than `merges` (the count as the run began),
+    /// the changes are not known: `new` is dropped, and set to `None`.
     fn rounds(
         &mut self,
         families: &[&'static Family],
         found: &mut Vec<Finding>,
         cancel: Option<&Cancel>,
+        new: &mut Option<Vec<[u32; 3]>>,
+        merges: usize,
     ) -> Option<usize> {
         let Self {
             terms,
@@ -1018,6 +1142,14 @@ impl Reasoner {
         let rounds = closure.run_until(stop, |round| {
             let start = Clock::now();
             let (tuples, triples) = delta(round, terms, &weights);
+            if new.is_some() && round.store().canon().merges() != merges {
+                *new = None;
+            }
+            if let Some(new) = new.as_mut() {
+                for (p, table) in round.store().tables() {
+                    new.extend(table.by_subject().recent().iter().map(|&(s, o)| [s, p, o]));
+                }
+            }
             counters.delta.push(tuples);
             *rdf += triples;
             round.tasks(&mut tasks, |round, task| {
@@ -1047,6 +1179,11 @@ impl Reasoner {
     /// (not a literal, not a triple term), an IRI predicate.
     fn is_rdf(&self, s: u32, p: u32) -> bool {
         self.terms.kind(TermId(s)).is_subject() && self.terms.kind(TermId(p)) == Kind::Iri
+    }
+
+    /// The `oxrdf` triple of a recorded change, an RDF triple.
+    pub(crate) fn recorded_triple(&self, [s, p, o]: [u32; 3]) -> Triple {
+        self.rdf_triple(s, p, o).expect("a recorded change is an RDF triple")
     }
 
     /// The `oxrdf` triple of term ids, or `None` when it is not RDF.
