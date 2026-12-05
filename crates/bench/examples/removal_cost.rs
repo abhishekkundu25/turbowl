@@ -110,6 +110,33 @@ fn main() {
         .map(|(_, a)| a)
         .collect();
     let base: Vec<Triple> = files.iter().flat_map(|f| read(Path::new(f.as_str()))).collect();
+    // The first repair in a process also parses the rule program, once:
+    // a repair on a small input first, timed apart, so that no case pays it.
+    let mut parse_ms = Vec::new();
+    for _ in 0..2 {
+        let small = [
+            Triple::new(
+                NamedNode::new("http://example.org/A").unwrap(),
+                NamedNode::new("http://www.w3.org/2000/01/rdf-schema#subClassOf").unwrap(),
+                NamedNode::new("http://example.org/B").unwrap(),
+            ),
+            Triple::new(
+                NamedNode::new("http://example.org/x").unwrap(),
+                NamedNode::new("http://www.w3.org/1999/02/22-rdf-syntax-ns#type").unwrap(),
+                NamedNode::new("http://example.org/A").unwrap(),
+            ),
+        ];
+        let mut r = fresh(small.iter(), false);
+        r.reason();
+        r.remove([small[1].as_ref()]);
+        let start = Instant::now();
+        r.reason();
+        parse_ms.push(ms(start));
+    }
+    println!(
+        "{}",
+        json!({"case": "warm-up", "first_repair_ms": parse_ms[0], "second_repair_ms": parse_ms[1]})
+    );
     let reasoned = || {
         let mut r = fresh(base.iter(), track);
         let s = r.reason();
@@ -180,46 +207,79 @@ fn main() {
         );
     }
 
-    // The undo of a trial: a graduate student of the input also made a full
-    // professor, with the types that follow (professor, faculty, employee).
+    // The undo of a trial, in three shapes: a graduate student also made a
+    // full professor (professor, faculty and employee follow), a full
+    // professor made head of a department (chair follows), and a graduate
+    // student taking one more graduate course (nothing new follows).
     let rdf_type = NamedNode::new("http://www.w3.org/1999/02/22-rdf-syntax-ns#type").unwrap();
     let ub = |name: &str| NamedNode::new(format!("http://example.org/univ-bench#{name}")).unwrap();
-    let student = base
-        .iter()
-        .find(|t| t.predicate == rdf_type && t.object == ub("GraduateStudent").into())
-        .map(|t| t.subject.clone())
-        .expect("a graduate student");
-    let trial = Triple::new(student, rdf_type, ub("FullProfessor"));
-    let (mut commit, mut undo, mut paths) = (Vec::new(), Vec::new(), Vec::new());
-    for run in 0..runs {
-        let (mut r, before) = reasoned();
-        r.insert([trial.as_ref()]);
-        let start = Instant::now();
-        r.reason();
-        commit.push(ms(start));
-        let trial_closure = r.triples().count();
-        r.remove([trial.as_ref()]);
-        let start = Instant::now();
-        r.reason();
-        undo.push(ms(start));
-        paths.push(path(&r));
-        if check && run == 0 {
-            assert!(trial_closure > before + 1, "the trial has consequences");
-            let mut f = fresh(base.iter(), false);
-            f.reason();
-            assert_eq!(state(&r), state(&f), "the undo of a trial: the closure of a fresh run");
-            if track {
-                let c = r.last_changes().expect("known");
-                assert_eq!(c.added().len(), 0);
-                assert_eq!(c.removed().len(), trial_closure - before, "the trial's consequences go");
+    let first = |class: &str| {
+        base.iter()
+            .find(|t| t.predicate == rdf_type && t.object == ub(class).into())
+            .map(|t| t.subject.clone())
+            .unwrap_or_else(|| panic!("an instance of {class}"))
+    };
+    let last = |class: &str| {
+        base.iter()
+            .rev()
+            .find(|t| t.predicate == rdf_type && t.object == ub(class).into())
+            .map(|t| t.subject.clone())
+            .unwrap_or_else(|| panic!("an instance of {class}"))
+    };
+    let as_node = |s: oxrdf::NamedOrBlankNode| match s {
+        oxrdf::NamedOrBlankNode::NamedNode(n) => n,
+        other => panic!("not an IRI: {other}"),
+    };
+    let trials = [
+        (
+            "type",
+            Triple::new(first("GraduateStudent"), rdf_type.clone(), ub("FullProfessor")),
+        ),
+        (
+            "head",
+            Triple::new(first("FullProfessor"), ub("headOf"), as_node(last("Department"))),
+        ),
+        (
+            "course",
+            Triple::new(
+                first("GraduateStudent"),
+                ub("takesCourse"),
+                as_node(first("GraduateCourse")),
+            ),
+        ),
+    ];
+    for (shape, trial) in trials {
+        assert!(!base.contains(&trial), "the trial {trial} is new");
+        let (mut commit, mut undo, mut paths) = (Vec::new(), Vec::new(), Vec::new());
+        for run in 0..runs {
+            let (mut r, before) = reasoned();
+            r.insert([trial.as_ref()]);
+            let start = Instant::now();
+            r.reason();
+            commit.push(ms(start));
+            let trial_closure = r.triples().count();
+            r.remove([trial.as_ref()]);
+            let start = Instant::now();
+            r.reason();
+            undo.push(ms(start));
+            paths.push(path(&r));
+            if check && run == 0 {
+                let mut f = fresh(base.iter(), false);
+                f.reason();
+                assert_eq!(state(&r), state(&f), "the undo of a trial: the closure of a fresh run");
+                if track {
+                    let c = r.last_changes().expect("known");
+                    assert_eq!(c.added().len(), 0);
+                    assert_eq!(c.removed().len(), trial_closure - before, "the trial's consequences go");
+                }
             }
         }
+        let m = median(undo.clone());
+        println!(
+            "{}",
+            json!({"case": format!("trial-undo-{shape}"), "trial": trial.to_string(),
+                   "commit_median_ms": median(commit.clone()), "commit_ms": commit, "median_ms": m,
+                   "ratio_to_full": m / full_ms, "runs_ms": undo, "paths": paths, "checked": check})
+        );
     }
-    let m = median(undo.clone());
-    println!(
-        "{}",
-        json!({"case": "trial-undo", "trial": trial.to_string(), "commit_median_ms": median(commit.clone()),
-               "commit_ms": commit, "median_ms": m, "ratio_to_full": m / full_ms, "runs_ms": undo,
-               "paths": paths, "checked": check})
-    );
 }
