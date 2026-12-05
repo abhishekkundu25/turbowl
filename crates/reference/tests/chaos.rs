@@ -17,7 +17,8 @@
 //! each state must equal a full evaluation of its base, and each run's
 //! changes, when known, must be the reference's difference (nothing added);
 //! a run the profile says was repaired must know them. Its last state
-//! must prove the first 8 inferred triples and diagnostics of a fresh
+//! must prove the first 8 (CHAOS_EXPLAINED) inferred triples and
+//! diagnostics of a fresh
 //! reasoner over the same base, each proof checked by the reference rules.
 //!
 //! Every iteration runs the core twice, side by side: at one thread
@@ -848,7 +849,8 @@ fn removals(
     })
 }
 
-/// After removals, `r` proves each of the first [`EXPLAINED`] inferred
+/// After removals, `r` proves each of the first [`EXPLAINED`] (or
+/// CHAOS_EXPLAINED) inferred
 /// triples and diagnostics (in sorted order) of a fresh reasoner over its
 /// base `input`, with a proof the reference rules check against that base.
 /// The proof need not be the fresh reasoner's: which of several proofs a
@@ -860,9 +862,10 @@ fn same_proofs_as_fresh(r: &Reasoner, input: &[Triple], switches: Switches) -> R
     fresh.insert(input.iter().map(|t| t.as_ref()));
     fresh.reason();
     let mine = r.explainer().map_err(|e| e.to_string())?;
+    let n = env_or("CHAOS_EXPLAINED", EXPLAINED);
     let mut inferred: Vec<Triple> = fresh.inferred().collect();
     inferred.sort_by_cached_key(ToString::to_string);
-    for t in inferred.iter().take(EXPLAINED) {
+    for t in inferred.iter().take(n) {
         let Some(proof) = mine.explain(t.as_ref()) else {
             return Err(format!(
                 "after removals, no proof of {t}, which a fresh reasoner proves"
@@ -870,7 +873,7 @@ fn same_proofs_as_fresh(r: &Reasoner, input: &[Triple], switches: Switches) -> R
         };
         check_proof(&proof, &base, switches).map_err(|e| format!("after removals, the proof of {t}: {e}"))?;
     }
-    for d in fresh.diagnostics().iter().take(EXPLAINED) {
+    for d in fresh.diagnostics().iter().take(n) {
         let Some(proof) = mine.explain_diagnostic(d) else {
             return Err(format!(
                 "after removals, no proof of the diagnostic {} {:?}",
