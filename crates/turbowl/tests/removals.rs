@@ -208,9 +208,12 @@ fn property_chains_lists_and_schema_retractions_match_full_reasoning() {
     }
 }
 
+/// A snapshot taken between a removal and its run is of format 2, as
+/// 0.2.0 to 0.2.3 write and read: it says a full run is due, and the
+/// loaded reasoner runs in full to the same closure.
 #[test]
-fn snapshots_preserve_pending_deletions_and_set_base_uses_maintenance() {
-    let mut input = vec![typed("x", "A"), typed("y", "A")];
+fn a_snapshot_between_a_removal_and_its_run_says_a_full_run_is_due() {
+    let input = [typed("x", "A"), typed("y", "A")];
     let mut r = Reasoner::new();
     r.load_str(&format!("{PREFIXES}ex:A rdfs:subClassOf ex:B ."), Format::Turtle, None)
         .unwrap();
@@ -219,20 +222,37 @@ fn snapshots_preserve_pending_deletions_and_set_base_uses_maintenance() {
     r.remove([input[0].as_ref()]);
     let mut bytes = Vec::new();
     r.write_snapshot(&mut bytes).unwrap();
+    assert_eq!(bytes[8..12], 2u32.to_le_bytes(), "format 2");
     let mut restored = Reasoner::from_snapshot_bytes(&bytes).unwrap();
-    assert_eq!(closure(&r), closure(&restored));
+    assert_eq!(closure(&r), closure(&restored), "the reads before the run");
     let mut again = Vec::new();
     restored.write_snapshot(&mut again).unwrap();
-    assert_eq!(again, bytes);
-    assert_eq!(r.reason(), restored.reason());
+    assert_eq!(again, bytes, "saving the loaded reasoner gives the same bytes");
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, None, "the saved reasoner repairs");
+    restored.reason();
+    assert_eq!(restored.profile().deletion.removed, 0, "the loaded one runs in full");
+    assert!(restored.profile().rounds[0].delta > 2, "from the base and the facts");
     assert_eq!(closure(&r), closure(&restored));
-    input.remove(0);
+    assert!(!closure(&restored).contains(&typed("x", "B").to_string()));
+}
+
+/// A `set_base` that only removes is repaired.
+#[test]
+fn a_set_base_that_only_removes_is_repaired() {
+    let input = [typed("x", "A"), typed("y", "A")];
     let mut r = Reasoner::new();
+    r.load_str(&format!("{PREFIXES}ex:A rdfs:subClassOf ex:B ."), Format::Turtle, None)
+        .unwrap();
     r.insert(input.iter().map(Triple::as_ref));
     r.reason();
-    assert!(r.set_base(std::iter::empty()));
+    let kept: Vec<Triple> = r.triples().filter(|t| !t.to_string().contains("/x>")).collect();
+    let schema: Vec<Triple> = kept.iter().filter(|t| t.subject == ex("A").into()).cloned().collect();
+    assert!(r.set_base(schema.iter().chain([&input[1]]).map(Triple::as_ref)));
     r.reason();
-    assert!(!closure(&r).contains(&input[0].to_string()));
+    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert!(!closure(&r).contains(&typed("x", "B").to_string()));
+    assert!(closure(&r).contains(&typed("y", "B").to_string()));
     assert_eq!(r.reason().rounds, 0);
 }
 

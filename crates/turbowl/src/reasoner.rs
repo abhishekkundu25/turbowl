@@ -782,7 +782,6 @@ impl Reasoner {
         Saved {
             switches: self.switches,
             state: self.state,
-            removed: &self.removed,
             terms: &self.terms,
             base: self.base.sorted_all(),
             closure: &self.closure,
@@ -804,7 +803,6 @@ impl Reasoner {
         out.closure = r.closure;
         out.closure.set_workers(out.workers.clone());
         out.state = r.state;
-        out.removed = r.removed;
         out.rdf = r.rdf;
         out.same_as_itself = r.same_as_itself;
         out.same_as_itself_rdf = r.same_as_itself_rdf;
