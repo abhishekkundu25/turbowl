@@ -1071,7 +1071,7 @@ impl Reasoner {
                 .map(|&r| weights.of(&self.terms, r, same, r))
                 .sum();
         }
-        if full || maintained || merged || !found.is_empty() {
+        if full || merged || !found.is_empty() {
             self.findings.append(&mut found);
             let canon = self.closure.canon();
             for f in &mut self.findings {
@@ -2420,7 +2420,11 @@ mod tests {
 
         r.remove(parse("ex:b ex:anc ex:c .").iter().map(Triple::as_ref));
         let s = r.reason();
-        assert_eq!(r.counters().delta[0], 1, "maintenance starts from the deleted fact");
+        assert_eq!(
+            r.counters().delta[0],
+            2 + 1,
+            "a full run starts from the base and the facts"
+        );
         assert_eq!((s.base, s.inferred), (2, 1));
         assert_eq!(
             lines(r.triples()),
@@ -2455,17 +2459,9 @@ mod tests {
         assert_eq!(r.counters().delta[0], 1);
         assert_eq!(grown.base, first.base + 1);
 
-        // A base that lost a triple returns to the same result.
+        // A base that lost a triple runs in full.
         assert!(r.set_base(triples.iter().map(Triple::as_ref)));
-        let reduced = r.reason();
-        assert_eq!(
-            reduced,
-            Summary {
-                rounds: reduced.rounds,
-                ..first
-            }
-        );
-        assert_eq!(r.counters().delta[0], 1);
+        assert_eq!(r.reason(), first);
     }
 
     #[test]

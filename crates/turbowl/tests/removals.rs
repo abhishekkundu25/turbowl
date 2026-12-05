@@ -282,3 +282,33 @@ fn cancellation_during_deletion_leaves_a_recoverable_base() {
     r.reason();
     assert_eq!(closure(&r), closure(&loaded(schema, Switches::default(), Threads::ONE)));
 }
+
+/// A removal from a store with any `owl:sameAs` class (here one unrelated
+/// pair) takes the full run before any repair work, and ends as a fresh
+/// run does.
+#[test]
+fn a_removal_beside_an_equality_class_runs_in_full() {
+    let rest = "ex:j owl:sameAs ex:k . ex:A rdfs:subClassOf ex:B .";
+    let mut r = loaded(&format!("{rest} ex:x a ex:A ."), Switches::default(), Threads::ONE);
+    let gone = typed("x", "A");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, Some("equality"));
+    assert_eq!(closure(&r), closure(&loaded(rest, Switches::default(), Threads::ONE)));
+}
+
+/// A removal from a closure with findings takes the full run before any
+/// repair work: the findings are not rescanned over the whole closure.
+#[test]
+fn a_removal_beside_a_finding_runs_in_full() {
+    let rest = "ex:A owl:disjointWith ex:B . ex:y a ex:A, ex:B . ex:C rdfs:subClassOf ex:D .";
+    let mut r = loaded(&format!("{rest} ex:x a ex:C ."), Switches::default(), Threads::ONE);
+    assert!(!r.diagnostics().is_empty());
+    let gone = typed("x", "C");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, Some("findings"));
+    let fresh = loaded(rest, Switches::default(), Threads::ONE);
+    assert_eq!(closure(&r), closure(&fresh));
+    assert_eq!(r.diagnostics(), fresh.diagnostics());
+}

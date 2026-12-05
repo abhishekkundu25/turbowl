@@ -217,6 +217,8 @@ impl<T: Ord + Copy> Variable<T> {
         self.recent.contains(x) || self.stable.iter().any(|b| b.contains(x))
     }
 
+    /// Removes the tuples of `gone` (sorted) that it holds, between runs;
+    /// returns how many.
     pub(crate) fn remove(&mut self, gone: &[T]) -> usize {
         debug_assert!(self.to_add.is_empty());
         self.changed();
@@ -229,17 +231,6 @@ impl<T: Ord + Copy> Variable<T> {
         self.stable.retain(|batch| !batch.is_empty());
         self.retier();
         before - self.len()
-    }
-
-    pub(crate) fn select_recent(&mut self, selected: Vec<T>) {
-        let selected = Relation::from_vec(selected);
-        let removed = self.remove(&selected);
-        debug_assert_eq!(removed, selected.len());
-        self.recent = selected;
-    }
-
-    pub(crate) fn all_recent(&mut self) {
-        self.recent = std::mem::take(self).complete();
     }
 
     /// True when a round is pending: queued tuples, or a `recent` part that
