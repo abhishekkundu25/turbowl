@@ -91,6 +91,21 @@ removal shard 1: 400 compared ({"random": 400}), 2969 proofs checked, 306 runs c
 WATCHDOG: peak rss 58208KB
 exit 0
 end  4:03  up 20 days, 20:13, 3 users, load averages: 13.24 11.32 9.88
+== CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0 (rerun under the rule)  4:23  up 20 days, 20:34, 2 users, load averages: 8.46 8.10 8.15
+real 120.00
+exit 124  4:25  up 20 days, 20:36, 2 users, load averages: 8.26 8.22 8.20
+== CHAOS_ITERS=600 --exact removal_runs_match_a_full_run_0  4:25  up 20 days, 20:36, 2 users, load averages: 8.24 8.22 8.20
+removal shard 0: runs after removals by path: {"budget": 30, "configuration": 1158, "equality": 770, "findings": 113, "repaired": 42}
+removal shard 0: 297 compared ({"complete": 89, "default": 106, "random": 102}), 3600 proofs checked, 153 runs cancelled; not compared: 3 too large for the reference
+WATCHDOG: peak rss 162128KB
+real 99.28
+exit 0  4:26  up 20 days, 20:37, 2 users, load averages: 7.83 8.26 8.22
+== CHAOS_ITERS=600 --exact removal_runs_match_a_full_run_1  4:26  up 20 days, 20:37, 2 users, load averages: 7.83 8.26 8.22
+removal shard 1: runs after removals by path: {"budget": 11, "configuration": 1276, "equality": 682, "findings": 98, "repaired": 33}
+removal shard 1: 296 compared ({"complete": 100, "default": 89, "random": 107}), 3746 proofs checked, 169 runs cancelled; not compared: 4 too large for the reference
+WATCHDOG: peak rss 123136KB
+real 106.70
+exit 0  4:28  up 20 days, 20:39, 2 users, load averages: 9.39 8.88 8.48
 == CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0 (again, after the run above passed 120 s at load 11; timed with /usr/bin/time, limit 400 s)
 removal shard 0: runs after removals by path: {"budget": 31, "configuration": 1578, "equality": 1013, "findings": 127, "repaired": 55}
 removal shard 0: 394 compared ({"complete": 124, "default": 138, "random": 132}), 4831 proofs checked, 207 runs cancelled; not compared: 6 too large for the reference

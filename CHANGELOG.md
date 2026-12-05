@@ -19,8 +19,10 @@
   without the repair. On LUBM-10, removing one base triple took 0.05 to
   1.1 ms in 14 of 15 samples instead of a 72 ms full run, and undoing a
   trial (an insert, a run, then the same triple removed) took 1 to 1.4 ms
-  for two of three trial shapes; the third, and batches of 8 or more,
-  still run in full (indicative, `docs/verification/2026-12-06-removals.md`).
+  for two of three trial shapes; the third, batches of 8 or more, and
+  every removal on a closure of 4,097 to 30,719 stored triples (Brick with
+  a building model) still run in full (indicative,
+  `docs/verification/2026-12-06-removals.md`).
 - **The changes of a repaired run are known.** `Reasoner::last_changes`
   after a repair gives the triples that left the closure and adds none;
   a removed assertion that stays entailed is no change.
