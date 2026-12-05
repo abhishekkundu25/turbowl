@@ -15,10 +15,12 @@
   an addition before one run, or when the batch is larger than the
   repair's budget allows; a repair that spends its budget (a share of
   the stored closure) gives up before it changes anything, and the full
-  run follows, at a cost of a few percent more than without the repair
-  (indicative). Undoing a trial (an insert, a run, then the same triple
-  removed) on LUBM-10 takes about 2% of a full run instead of a full
-  run (indicative, `docs/verification/2026-12-06-removals.md`).
+  run follows, at most 2.6% (LUBM-10) to 3.7% (LUBM-1) later than
+  without the repair. On LUBM-10, removing one base triple took 0.05 to
+  1.1 ms in 14 of 15 samples instead of a 72 ms full run, and undoing a
+  trial (an insert, a run, then the same triple removed) took 1 to 1.4 ms
+  for two of three trial shapes; the third, and batches of 8 or more,
+  still run in full (indicative, `docs/verification/2026-12-06-removals.md`).
 - **The changes of a repaired run are known.** `Reasoner::last_changes`
   after a repair gives the triples that left the closure and adds none;
   a removed assertion that stays entailed is no change.

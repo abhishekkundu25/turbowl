@@ -1,0 +1,97 @@
+# Checks on the branch's final library code (pr9/stage1), one at a time.
+== cargo build --release --locked
+build exit 0
+== cargo fmt --check
+fmt exit 0
+== cargo clippy --release --locked --workspace --all-targets -- -D warnings
+clippy exit 0
+== scripts/check-wasm.sh
+wasm exit 0
+
+# Each test binary run alone under `timeout 120`, under a 2 GB resident-memory watchdog
+# (polled every 0.1 s, so short runs show a low peak), from its crate directory.
+start  3:40  up 20 days, 19:51, 3 users, load averages: 9.09 5.80 5.28
+== cli test cli
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
+WATCHDOG: peak rss 8480KB
+exit 0
+== cli bin turbowl
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+WATCHDOG: peak rss 32KB
+exit 0
+== oracle test data_brick
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 15.61s
+WATCHDOG: peak rss 138688KB
+exit 0
+== oracle test data_buildings
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+WATCHDOG: peak rss 32KB
+exit 0
+== oracle test explain
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.74s
+WATCHDOG: peak rss 7936KB
+exit 0
+== oracle test minimal
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 52.25s
+WATCHDOG: peak rss 30720KB
+exit 0
+== oracle test programs
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.56s
+WATCHDOG: peak rss 5040KB
+exit 0
+== oracle test reference
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 65.18s
+WATCHDOG: peak rss 89744KB
+exit 0
+== oracle test snapshot
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+WATCHDOG: peak rss 90032KB
+exit 0
+== oracle lib turbowl_oracle
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.52s
+WATCHDOG: peak rss 8144KB
+exit 0
+== oracle test w3c
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 29.14s
+WATCHDOG: peak rss 8976KB
+exit 0
+== turbowl test caller_blanks
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+WATCHDOG: peak rss 32KB
+exit 0
+== turbowl test cancel
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.76s
+WATCHDOG: peak rss 341056KB
+exit 0
+== turbowl test changes
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+WATCHDOG: peak rss 32KB
+exit 0
+== turbowl test rdf12
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+WATCHDOG: peak rss 32KB
+exit 0
+== turbowl test reasoner
+test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+WATCHDOG: peak rss 32KB
+exit 0
+== turbowl test removal_matrix
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+WATCHDOG: peak rss 160KB
+exit 0
+== turbowl test removals
+test result: ok. 23 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.05s
+WATCHDOG: peak rss 144KB
+exit 0
+== turbowl lib turbowl
+test result: ok. 371 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.25s
+WATCHDOG: peak rss 1516112KB
+exit 0
+== turbowl doc
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+exit 0
+end  3:44  up 20 days, 19:55, 3 users, load averages: 10.04 7.31 6.00
+
+== (cd crates/python && uv sync && timeout 120 uv run pytest -q)
+815 passed, 6 warnings in 23.49s
+pytest exit 0

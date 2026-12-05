@@ -1,0 +1,99 @@
+# turbowl-reference --test chaos, each test alone (--exact), under `timeout 120` and the 2 GB watchdog.
+start  3:44  up 20 days, 19:55, 3 users, load averages: 10.39 7.52 6.10
+== CHAOS_ITERS=1000 full_runs_match_the_reference_0
+full shard 0: 497 compared ({"complete": 164, "default": 183, "random": 150}), 6972 proofs checked, 268 runs cancelled; not compared: 3 too large for the reference
+WATCHDOG: peak rss 701232KB
+exit 0
+== CHAOS_ITERS=1000 full_runs_match_the_reference_1
+full shard 1: 496 compared ({"complete": 173, "default": 146, "random": 177}), 6919 proofs checked, 274 runs cancelled; not compared: 4 too large for the reference
+WATCHDOG: peak rss 796112KB
+exit 0
+== CHAOS_ITERS=1000 incremental_runs_match_a_full_run_0
+incremental shard 0: 499 compared ({"complete": 159, "default": 157, "random": 183}), 6958 proofs checked, 248 runs cancelled; not compared: 1 too large for the reference
+WATCHDOG: peak rss 1046784KB
+exit 0
+== CHAOS_ITERS=1000 incremental_runs_match_a_full_run_1
+incremental shard 1: 495 compared ({"complete": 168, "default": 143, "random": 184}), 6934 proofs checked, 258 runs cancelled; not compared: 5 too large for the reference
+WATCHDOG: peak rss 848080KB
+exit 0
+== CHAOS_ITERS=1000 removal_runs_match_a_full_run_0
+exit 124
+== CHAOS_ITERS=1000 removal_runs_match_a_full_run_1
+exit 124
+== a_change_listed_twice_is_rejected
+WATCHDOG: peak rss 0KB
+exit 0
+== shards_cover_every_iteration_once
+WATCHDOG: peak rss 2368KB
+exit 0
+== configurations_are_drawn_from_the_seed_and_replay
+WATCHDOG: peak rss 2448KB
+exit 0
+== watchdog_reports_a_stuck_iteration
+WATCHDOG: peak rss 2336KB
+exit 0
+end  3:53  up 20 days, 20:04, 3 users, load averages: 11.54 11.16 8.84
+== CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0
+exit 124
+== CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_1
+removal shard 1: runs after removals by path: {"budget": 26, "configuration": 1640, "equality": 946, "findings": 152, "repaired": 71}
+removal shard 1: 398 compared ({"complete": 119, "default": 130, "random": 149}), 4895 proofs checked, 215 runs cancelled; not compared: 2 too large for the reference
+WATCHDOG: peak rss 156464KB
+exit 0
+== CHAOS_SEED=21 CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0
+removal shard 0: runs after removals by path: {"budget": 25, "configuration": 1620, "equality": 918, "findings": 165, "repaired": 75}
+removal shard 0: 395 compared ({"complete": 119, "default": 132, "random": 144}), 4884 proofs checked, 231 runs cancelled; not compared: 5 too large for the reference
+WATCHDOG: peak rss 130864KB
+exit 0
+== CHAOS_SEED=21 CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_1
+removal shard 1: runs after removals by path: {"budget": 31, "configuration": 1558, "equality": 952, "findings": 171, "repaired": 77}
+removal shard 1: 393 compared ({"complete": 135, "default": 133, "random": 125}), 4972 proofs checked, 215 runs cancelled; not compared: 7 too large for the reference
+WATCHDOG: peak rss 176176KB
+exit 0
+== CHAOS_SEED=22 CHAOS_SWITCHES=default CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0
+removal shard 0: runs after removals by path: {"budget": 5, "equality": 2512, "findings": 272, "repaired": 68}
+removal shard 0: 400 compared ({"default": 400}), 5068 proofs checked, 210 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 74080KB
+exit 0
+== CHAOS_SEED=22 CHAOS_SWITCHES=default CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_1
+removal shard 1: runs after removals by path: {"equality": 2513, "findings": 273, "repaired": 44}
+removal shard 1: 399 compared ({"default": 399}), 5285 proofs checked, 213 runs cancelled; not compared: 1 too large for the reference
+WATCHDOG: peak rss 72624KB
+exit 0
+== CHAOS_SEED=23 CHAOS_SWITCHES=property-chains CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0
+removal shard 0: runs after removals by path: {"budget": 1024, "equality": 604, "repaired": 1220}
+removal shard 0: 400 compared ({"random": 400}), 2796 proofs checked, 287 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 21408KB
+exit 0
+== CHAOS_SEED=23 CHAOS_SWITCHES=property-chains CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_1
+removal shard 1: runs after removals by path: {"budget": 1052, "equality": 600, "repaired": 1201}
+removal shard 1: 400 compared ({"random": 400}), 2895 proofs checked, 285 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 22448KB
+exit 0
+== CHAOS_SEED=24 CHAOS_SWITCHES=none CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0
+removal shard 0: runs after removals by path: {"budget": 877, "equality": 584, "repaired": 1373}
+removal shard 0: 400 compared ({"random": 400}), 2782 proofs checked, 293 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 17536KB
+exit 0
+== CHAOS_SEED=24 CHAOS_SWITCHES=none CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_1
+removal shard 1: runs after removals by path: {"budget": 964, "equality": 565, "repaired": 1309}
+removal shard 1: 400 compared ({"random": 400}), 2855 proofs checked, 294 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 17872KB
+exit 0
+== CHAOS_SEED=25 CHAOS_SWITCHES=property-chains,identity,schema CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0
+removal shard 0: runs after removals by path: {"budget": 1386, "equality": 723, "repaired": 726}
+removal shard 0: 400 compared ({"random": 400}), 2908 proofs checked, 324 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 34848KB
+exit 0
+== CHAOS_SEED=25 CHAOS_SWITCHES=property-chains,identity,schema CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_1
+removal shard 1: runs after removals by path: {"budget": 1400, "cost": 1, "equality": 677, "repaired": 777}
+removal shard 1: 400 compared ({"random": 400}), 2969 proofs checked, 306 runs cancelled; not compared: 0 too large for the reference
+WATCHDOG: peak rss 58208KB
+exit 0
+end  4:03  up 20 days, 20:13, 3 users, load averages: 13.24 11.32 9.88
+== CHAOS_ITERS=800 --exact removal_runs_match_a_full_run_0 (again, after the run above passed 120 s at load 11; timed with /usr/bin/time, limit 400 s)
+removal shard 0: runs after removals by path: {"budget": 31, "configuration": 1578, "equality": 1013, "findings": 127, "repaired": 55}
+removal shard 0: 394 compared ({"complete": 124, "default": 138, "random": 132}), 4831 proofs checked, 207 runs cancelled; not compared: 6 too large for the reference
+WATCHDOG: peak rss 227520KB
+real 90.16 (load 11.7 before, 8.1 after)
+exit 0
