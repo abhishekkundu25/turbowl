@@ -53,6 +53,10 @@ const PER_REMOVAL: usize = 256;
 /// query and its share of the forward run that ends the repair.
 const PER_OVERDELETED: usize = 16;
 
+/// What a step of a repair gives: `None` when the cancel handle stopped
+/// it, `Err` with the reason when the full run is due.
+type Outcome<T> = Option<Result<T, &'static str>>;
+
 impl Reasoner {
     pub(super) fn queue_removals(&mut self, gone: Vec<[u32; 3]>) {
         #[cfg(feature = "io")]
@@ -103,7 +107,7 @@ impl Reasoner {
         families: &[&'static Family],
         budget: &Budget,
         cancel: Option<&Cancel>,
-    ) -> Option<Result<Vec<[u32; 3]>, &'static str>> {
+    ) -> Outcome<Vec<[u32; 3]>> {
         // Before any work: what the repair does not take.
         if self.switches.is_on(Switch::Trivial)
             || self.switches.is_on(Switch::LiteralValues)
@@ -137,20 +141,20 @@ impl Reasoner {
         if cancel.is_some_and(Cancel::check) {
             return None;
         }
-        let mut passes = 0;
-        let overdeleted = self.overdelete(&program, &axioms, &mut backward, delta, budget, &mut passes, cancel);
+        let (passes, overdeleted) = self.overdelete(&program, &axioms, &mut backward, delta, budget, cancel);
         self.counters.deletion.passes = passes;
         let affected = match overdeleted? {
             Ok(affected) => affected,
             Err(reason) => return Some(Err(reason)),
         };
-        Some(self.put_back(&program, affected, budget, cancel)?)
+        self.put_back(&program, affected, budget, cancel)
     }
 
     /// The triples `delta` (removed, with no other proof the backward check
     /// finds) may have supported, transitively, with `delta`: the
     /// overdeleted set. Every subject that loses a type loses every type
-    /// that is not a base triple or an axiom.
+    /// that is not a base triple or an axiom. Also returns the query
+    /// passes it ran.
     fn overdelete(
         &self,
         program: &Compiled,
@@ -158,53 +162,61 @@ impl Reasoner {
         backward: &mut Backward,
         mut delta: Vec<[u32; 3]>,
         budget: &Budget,
-        passes: &mut usize,
         cancel: Option<&Cancel>,
-    ) -> Option<Result<FxHashSet<[u32; 3]>, &'static str>> {
-        let mut affected: FxHashSet<[u32; 3]> = FxHashSet::default();
-        if !budget.spend(delta.len() * PER_OVERDELETED) {
-            return Some(Err("budget"));
-        }
-        affected.extend(delta.iter().copied());
-        for t in delta.clone() {
-            if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, budget) {
+    ) -> (usize, Outcome<FxHashSet<[u32; 3]>>) {
+        let mut passes = 0;
+        let mut passes_of = || -> Outcome<FxHashSet<[u32; 3]>> {
+            let mut affected: FxHashSet<[u32; 3]> = FxHashSet::default();
+            if !budget.spend(delta.len() * PER_OVERDELETED) {
                 return Some(Err("budget"));
             }
-        }
-        let base = |t: &[u32; 3]| self.base.contains(t);
-        let mut query = Query::new(program, &self.closure, budget, cancel);
-        while !delta.is_empty() {
-            if cancel.is_some_and(Cancel::check) {
-                return None;
-            }
-            *passes += 1;
-            let heads = match query.dependents(&delta, &|t| affected.contains(t) || base(t) || axioms.contains(t)) {
-                Ok(heads) => heads,
-                Err(reason) => return Some(Err(reason)),
-            };
-            delta.clear();
-            for t in heads {
-                if !self.closure.contains(t[0], t[1], t[2]) || affected.contains(&t) || base(&t) || axioms.contains(&t)
-                {
-                    continue;
-                }
-                if !Self::deletion_is_safe(&t) {
-                    return Some(Err("equality"));
-                }
-                if backward.proves(&self.closure, &base, axioms, t, budget, cancel) {
-                    continue;
-                }
-                if !budget.spend(PER_OVERDELETED) {
-                    return Some(Err("budget"));
-                }
-                affected.insert(t);
-                delta.push(t);
+            affected.extend(delta.iter().copied());
+            for t in delta.clone() {
                 if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, budget) {
                     return Some(Err("budget"));
                 }
             }
-        }
-        Some(Ok(affected))
+            let base = |t: &[u32; 3]| self.base.contains(t);
+            let mut query = Query::new(program, &self.closure, budget, cancel);
+            while !delta.is_empty() {
+                if cancel.is_some_and(Cancel::check) {
+                    return None;
+                }
+                passes += 1;
+                let heads = match query.dependents(&delta, &|t| affected.contains(t) || base(t) || axioms.contains(t)) {
+                    Ok(heads) => heads,
+                    Err(reason) => return Some(Err(reason)),
+                };
+                delta.clear();
+                for t in heads {
+                    if !self.closure.contains(t[0], t[1], t[2])
+                        || affected.contains(&t)
+                        || base(&t)
+                        || axioms.contains(&t)
+                    {
+                        continue;
+                    }
+                    if !Self::deletion_is_safe(&t) {
+                        return Some(Err("equality"));
+                    }
+                    if backward.proves(&self.closure, &base, axioms, t, budget, cancel) {
+                        continue;
+                    }
+                    if !budget.spend(PER_OVERDELETED) {
+                        return Some(Err("budget"));
+                    }
+                    affected.insert(t);
+                    delta.push(t);
+                    if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, budget)
+                    {
+                        return Some(Err("budget"));
+                    }
+                }
+            }
+            Some(Ok(affected))
+        };
+        let overdeleted = passes_of();
+        (passes, overdeleted)
     }
 
     /// Finds the overdeleted triples a rule still derives from what is left
@@ -217,7 +229,7 @@ impl Reasoner {
         affected: FxHashSet<[u32; 3]>,
         budget: &Budget,
         cancel: Option<&Cancel>,
-    ) -> Option<Result<Vec<[u32; 3]>, &'static str>> {
+    ) -> Outcome<Vec<[u32; 3]>> {
         self.counters.deletion.overdeleted = affected.len();
         let lost = affected.iter().filter(|t| self.is_rdf(t[0], t[1])).count();
         let Some(rdf) = self.rdf.checked_sub(lost) else {
