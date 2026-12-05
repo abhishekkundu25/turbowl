@@ -176,13 +176,9 @@ fn main() {
             times.push(ms(start));
             paths.push(path(&r));
             if check && run == 0 {
-                let mut f = fresh(
-                    base.iter()
-                        .enumerate()
-                        .filter(|(i, _)| !chosen.contains(i))
-                        .map(|(_, t)| t),
-                    false,
-                );
+                // By value: the input may list a triple twice.
+                let gone: std::collections::HashSet<&Triple> = chosen.iter().map(|&i| &base[i]).collect();
+                let mut f = fresh(base.iter().filter(|t| !gone.contains(t)), false);
                 f.reason();
                 let expected = state(&f);
                 drop(f);
