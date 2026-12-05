@@ -124,19 +124,19 @@ impl Reasoner {
                 }
             }
         }
-        let mut affected: Vec<_> = affected.into_iter().collect();
-        affected.sort_unstable();
+        // What can still give up runs before the store changes, so that a
+        // full run after it starts from the closure before (and diffs
+        // against it): the survivors are found with the overdeleted triples
+        // hidden, and their removal is the last step.
         self.counters.deletion.overdeleted = affected.len();
-        self.closure.remove_triples(&affected);
         let lost = affected.iter().filter(|t| self.is_rdf(t[0], t[1])).count();
         let Some(rdf) = self.rdf.checked_sub(lost) else {
             return fallback(&mut self.counters, "invalid_counts");
         };
-        self.rdf = rdf;
         let start = Clock::now();
         let mut restored = Vec::new();
         {
-            let mut query = Query::new(program, &self.closure, cancel);
+            let mut query = Query::new(program, &self.closure, cancel).hiding(&affected);
             for &t in &affected {
                 match query.supports(t) {
                     Ok(true) => restored.push(t),
@@ -146,6 +146,10 @@ impl Reasoner {
             }
         }
         record_query(&mut self.counters, affected.len(), start.elapsed_ns());
+        let mut affected: Vec<_> = affected.into_iter().collect();
+        affected.sort_unstable();
+        self.closure.remove_triples(&affected);
+        self.rdf = rdf;
         self.counters.deletion.restored = restored.len();
         self.closure.extend(restored.into_iter().map(|[s, p, o]| (s, p, o)));
         Some(true)

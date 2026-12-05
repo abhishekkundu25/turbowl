@@ -36,6 +36,8 @@ pub(crate) struct Query<'a> {
     objects: FxHashMap<u32, Vec<(u32, u32)>>,
     exits: Vec<Vec<[Projection; 3]>>,
     covered: FxHashSet<(u32, u32)>,
+    /// Stored triples the queries do not see (see [`Query::hiding`]).
+    hidden: Option<&'a FxHashSet<[u32; 3]>>,
 }
 
 impl<'a> Query<'a> {
@@ -74,7 +76,19 @@ impl<'a> Query<'a> {
             objects: FxHashMap::default(),
             exits: Vec::new(),
             covered: FxHashSet::default(),
+            hidden: None,
         }
+    }
+
+    /// The queries read the store without `hidden`: the store as it will
+    /// be once those triples are removed, while it still holds them.
+    pub(crate) fn hiding(mut self, hidden: &'a FxHashSet<[u32; 3]>) -> Self {
+        self.hidden = Some(hidden);
+        self
+    }
+
+    fn is_hidden(&self, t: &[u32; 3]) -> bool {
+        self.hidden.is_some_and(|h| h.contains(t))
     }
 
     fn spend(&mut self) -> Result<(), &'static str> {
@@ -261,7 +275,7 @@ impl<'a> Query<'a> {
 
     fn triples(&mut self, pattern: &[Option<u32>]) -> Result<Vec<Vec<u32>>, &'static str> {
         if let [Some(s), Some(p), Some(o)] = *pattern {
-            return Ok(if self.store.contains(s, p, o) {
+            return Ok(if self.store.contains(s, p, o) && !self.is_hidden(&[s, p, o]) {
                 vec![vec![s, p, o]]
             } else {
                 Vec::new()
@@ -285,7 +299,13 @@ impl<'a> Query<'a> {
                     return Err("query_limit");
                 }
                 self.left -= len;
-                out.extend(index[from..from + len].iter().map(|&(o, s)| vec![s, p, o]));
+                let hidden = self.hidden;
+                out.extend(
+                    index[from..from + len]
+                        .iter()
+                        .filter(|&&(o, s)| !hidden.is_some_and(|h| h.contains(&[s, p, o])))
+                        .map(|&(o, s)| vec![s, p, o]),
+                );
                 continue;
             }
             let reversed = pattern[0].is_none() && pattern[2].is_some() && table.by_object().is_some();
@@ -303,7 +323,10 @@ impl<'a> Query<'a> {
                     }
                     self.spend()?;
                     let (s, o) = if reversed { (b, a) } else { (a, b) };
-                    if pattern[0].is_none_or(|want| want == s) && pattern[2].is_none_or(|want| want == o) {
+                    if pattern[0].is_none_or(|want| want == s)
+                        && pattern[2].is_none_or(|want| want == o)
+                        && !self.is_hidden(&[s, p, o])
+                    {
                         out.push(vec![s, p, o]);
                     }
                 }

@@ -312,3 +312,66 @@ fn a_removal_beside_a_finding_runs_in_full() {
     assert_eq!(closure(&r), closure(&fresh));
     assert_eq!(r.diagnostics(), fresh.diagnostics());
 }
+
+/// The changes of the last run, as (added, removed) sets of strings, and
+/// the true ones: the closure after against the closure before.
+fn changes_and_truth(r: &Reasoner, before: &BTreeSet<String>) -> (Option<Delta>, Delta) {
+    let after = closure(r);
+    let truth = (
+        after.difference(before).cloned().collect(),
+        before.difference(&after).cloned().collect(),
+    );
+    let known = r.last_changes().map(|c| {
+        (
+            c.added().map(|t| t.to_string()).collect(),
+            c.removed().map(|t| t.to_string()).collect(),
+        )
+    });
+    (known, truth)
+}
+
+type Delta = (BTreeSet<String>, BTreeSet<String>);
+
+/// A repair that gives up after it has overdeleted (here the survivor
+/// queries over the someValuesFrom restrictions outgrow the work budget)
+/// leaves the closure before intact: the full run that follows knows its
+/// changes exactly.
+#[test]
+fn a_repair_that_gives_up_late_leaves_the_changes_exact() {
+    let (m, d) = (20, 6000);
+    let mut base = vec![typed("x", "A")];
+    let iri = |s: &str| NamedNode::new(s).unwrap();
+    for i in 0..m {
+        let r = ex(&format!("R{i}"));
+        base.push(Triple::new(
+            ex("A"),
+            iri("http://www.w3.org/2000/01/rdf-schema#subClassOf"),
+            r.clone(),
+        ));
+        base.push(Triple::new(
+            r.clone(),
+            iri("http://www.w3.org/2002/07/owl#onProperty"),
+            ex("p"),
+        ));
+        base.push(Triple::new(
+            r,
+            iri("http://www.w3.org/2002/07/owl#someValuesFrom"),
+            ex("C"),
+        ));
+    }
+    for j in 0..d {
+        base.push(Triple::new(ex("x"), ex("p"), ex(&format!("y{j}"))));
+        base.push(typed(&format!("z{j}"), "C"));
+    }
+    let mut r = Reasoner::new();
+    r.insert(base.iter().map(Triple::as_ref));
+    r.reason();
+    r.track_changes(true);
+    let before = closure(&r);
+    r.remove([base[0].as_ref()]);
+    r.reason();
+    assert!(r.profile().deletion.fallback.is_some(), "{:?}", r.profile().deletion);
+    let (known, truth) = changes_and_truth(&r, &before);
+    assert_eq!(truth.1.len(), m + 1, "x loses its type A and the m restrictions");
+    assert_eq!(known, Some(truth));
+}
