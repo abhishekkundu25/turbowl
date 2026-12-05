@@ -16,7 +16,9 @@
 //! one to four random base triples eight times, with `reason()` after each:
 //! each state must equal a full evaluation of its base, and each run's
 //! changes, when known, must be the reference's difference (nothing added);
-//! a run the profile says was repaired must know them.
+//! a run the profile says was repaired must know them. Its last state
+//! must prove the first 8 inferred triples and diagnostics of a fresh
+//! reasoner over the same base, each proof checked by the reference rules.
 //!
 //! Every iteration runs the core twice, side by side: at one thread
 //! (`Threads::ONE`) and at all cores with every round in parallel however
@@ -838,11 +840,51 @@ fn removals(
     }
     let mut final_input: Vec<_> = base.into_iter().collect();
     final_input.sort_by_cached_key(ToString::to_string);
+    same_proofs_as_fresh(&twins.one, &final_input, switches)?;
     let proofs = explain(&final_input, &twins, switches, explanations, cancel)?;
     Ok(Done::Compared {
         proofs,
         cancelled: stopped,
     })
+}
+
+/// After removals, `r` proves each of the first [`EXPLAINED`] inferred
+/// triples and diagnostics (in sorted order) of a fresh reasoner over its
+/// base `input`, with a proof the reference rules check against that base.
+/// The proof need not be the fresh reasoner's: which of several proofs a
+/// search finds depends on the reasoner's history (its representatives and
+/// term ids), after a full run as after a repair.
+fn same_proofs_as_fresh(r: &Reasoner, input: &[Triple], switches: Switches) -> Result<(), String> {
+    let base: HashSet<Triple> = input.iter().cloned().collect();
+    let mut fresh = Reasoner::with_switches(switches);
+    fresh.insert(input.iter().map(|t| t.as_ref()));
+    fresh.reason();
+    let mine = r.explainer().map_err(|e| e.to_string())?;
+    let mut inferred: Vec<Triple> = fresh.inferred().collect();
+    inferred.sort_by_cached_key(ToString::to_string);
+    for t in inferred.iter().take(EXPLAINED) {
+        let Some(proof) = mine.explain(t.as_ref()) else {
+            return Err(format!(
+                "after removals, no proof of {t}, which a fresh reasoner proves"
+            ));
+        };
+        check_proof(&proof, &base, switches).map_err(|e| format!("after removals, the proof of {t}: {e}"))?;
+    }
+    for d in fresh.diagnostics().iter().take(EXPLAINED) {
+        let Some(proof) = mine.explain_diagnostic(d) else {
+            return Err(format!(
+                "after removals, no proof of the diagnostic {} {:?}",
+                d.code, d.terms
+            ));
+        };
+        check_proof(&proof, &base, switches).map_err(|e| {
+            format!(
+                "after removals, the proof of the diagnostic {} {:?}: {e}",
+                d.code, d.terms
+            )
+        })?;
+    }
+    Ok(())
 }
 
 /// The changes of a run after removals only, against the reference's

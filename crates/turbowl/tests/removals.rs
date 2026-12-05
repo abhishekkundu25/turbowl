@@ -27,6 +27,25 @@ fn closure(r: &Reasoner) -> BTreeSet<String> {
     r.triples().map(|t| t.to_string()).collect()
 }
 
+/// `r`, after removals, ends as `fresh`, a reasoner over the same base:
+/// the closure, the diagnostics, and the proof of every inferred triple
+/// and diagnostic.
+fn assert_same(r: &Reasoner, fresh: &Reasoner) {
+    assert_eq!(closure(r), closure(fresh), "the closure");
+    assert_eq!(r.diagnostics(), fresh.diagnostics(), "the diagnostics");
+    let (mine, theirs) = (r.explainer().unwrap(), fresh.explainer().unwrap());
+    for t in fresh.inferred() {
+        assert_eq!(mine.explain(t.as_ref()), theirs.explain(t.as_ref()), "the proof of {t}");
+    }
+    for d in fresh.diagnostics() {
+        assert_eq!(
+            mine.explain_diagnostic(d),
+            theirs.explain_diagnostic(d),
+            "the proof of {d:?}"
+        );
+    }
+}
+
 #[test]
 fn a_small_deletion_starts_from_the_affected_facts() {
     let mut text = "ex:A rdfs:subClassOf ex:B . ex:x a ex:A .\n".to_owned();
@@ -75,13 +94,10 @@ fn alternate_derivations_survive_and_unsupported_cycles_disappear() {
             let c = typed("x", "C");
             r.remove([a.as_ref(), a.as_ref()]);
             r.reason();
-            assert_eq!(
-                closure(&r),
-                closure(&loaded(&format!("{schema} ex:x a ex:C ."), switches, threads))
-            );
+            assert_same(&r, &loaded(&format!("{schema} ex:x a ex:C ."), switches, threads));
             r.remove([c.as_ref()]);
             r.reason();
-            assert_eq!(closure(&r), closure(&loaded(schema, switches, threads)));
+            assert_same(&r, &loaded(schema, switches, threads));
         }
     }
 }
@@ -117,13 +133,9 @@ fn pending_deletions_keep_reads_and_repeated_changes_match_a_fresh_run() {
     assert_eq!(closure(&r), before);
     r.insert([x.as_ref()]);
     r.reason();
-    assert_eq!(
-        closure(&r),
-        closure(&loaded(
-            &format!("{schema} ex:x a ex:A ."),
-            Switches::default(),
-            Threads::ONE
-        ))
+    assert_same(
+        &r,
+        &loaded(&format!("{schema} ex:x a ex:A ."), Switches::default(), Threads::ONE),
     );
 }
 
@@ -140,13 +152,9 @@ fn deleting_the_support_of_a_diagnostic_removes_it() {
     r.remove([fact.as_ref()]);
     r.reason();
     assert!(r.diagnostics().is_empty());
-    assert_eq!(
-        closure(&r),
-        closure(&loaded(
-            &format!("{schema} ex:x a ex:A ."),
-            Switches::default(),
-            Threads::ONE
-        ))
+    assert_same(
+        &r,
+        &loaded(&format!("{schema} ex:x a ex:A ."), Switches::default(), Threads::ONE),
     );
 }
 
@@ -202,7 +210,7 @@ fn property_chains_lists_and_schema_retractions_match_full_reasoning() {
             let mut fresh = Reasoner::with_switches(switches);
             fresh.insert(input.iter().map(Triple::as_ref));
             fresh.reason();
-            assert_eq!(closure(&r), closure(&fresh), "{text}");
+            assert_same(&r, &fresh);
             assert_eq!(r.diagnostics(), fresh.diagnostics(), "{text}");
         }
     }
@@ -272,7 +280,7 @@ fn removing_equality_support_splits_a_class_despite_a_stated_self_equality() {
         );
         r.remove([fact.as_ref()]);
         r.reason();
-        assert_eq!(closure(&r), closure(&loaded(schema, switches, Threads::ONE)));
+        assert_same(&r, &loaded(schema, switches, Threads::ONE));
     }
 }
 
@@ -286,7 +294,7 @@ fn an_unrelated_deletion_keeps_findings_for_literals_hidden_by_equality() {
     r.remove([gone.as_ref()]);
     r.reason();
     assert_eq!(r.diagnostics(), expected);
-    assert_eq!(closure(&r), closure(&loaded(text, Switches::default(), Threads::ONE)));
+    assert_same(&r, &loaded(text, Switches::default(), Threads::ONE));
 }
 
 #[test]
@@ -306,7 +314,7 @@ fn cancellation_during_deletion_leaves_a_recoverable_base() {
     ));
     assert_eq!(r.triples().count(), 0);
     r.reason();
-    assert_eq!(closure(&r), closure(&loaded(schema, Switches::default(), Threads::ONE)));
+    assert_same(&r, &loaded(schema, Switches::default(), Threads::ONE));
 }
 
 /// A removal from a store with any `owl:sameAs` class (here one unrelated
@@ -320,7 +328,7 @@ fn a_removal_beside_an_equality_class_runs_in_full() {
     r.remove([gone.as_ref()]);
     r.reason();
     assert_eq!(r.profile().deletion.fallback, Some("equality"));
-    assert_eq!(closure(&r), closure(&loaded(rest, Switches::default(), Threads::ONE)));
+    assert_same(&r, &loaded(rest, Switches::default(), Threads::ONE));
 }
 
 /// A removal from a closure with findings takes the full run before any
@@ -335,7 +343,7 @@ fn a_removal_beside_a_finding_runs_in_full() {
     r.reason();
     assert_eq!(r.profile().deletion.fallback, Some("findings"));
     let fresh = loaded(rest, Switches::default(), Threads::ONE);
-    assert_eq!(closure(&r), closure(&fresh));
+    assert_same(&r, &fresh);
     assert_eq!(r.diagnostics(), fresh.diagnostics());
 }
 
@@ -563,7 +571,7 @@ fn a_batch_beyond_the_budget_runs_in_full_at_once() {
     r.reason();
     assert_eq!(r.profile().deletion.fallback, Some("cost"));
     let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
-    assert_eq!(closure(&r), closure(&fresh_of(&kept)));
+    assert_same(&r, &fresh_of(&kept));
     let (known, truth) = changes_and_truth(&r, &before);
     assert_eq!(known, Some(truth));
 }
@@ -581,5 +589,5 @@ fn a_repair_over_its_budget_gives_up() {
     r.reason();
     assert_eq!(r.profile().deletion.fallback, Some("budget"));
     let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
-    assert_eq!(closure(&r), closure(&fresh_of(&kept)));
+    assert_same(&r, &fresh_of(&kept));
 }
