@@ -1528,6 +1528,69 @@ mod reasoner {
         e.r.reason().rounds
     }
 
+    /// The undo of a trial: a new instance's type added and reasoned, then
+    /// removed and reasoned. The removal is repaired, and the repair's work
+    /// is the same at every size: the steps of its budget and the triples
+    /// it overdeletes are counted exactly, and the pair of runs is timed.
+    ///
+    /// The type is of a small hierarchy of its own, which no property's
+    /// domain or range names. A type under `ex:Equipment` (the range of
+    /// `ex:feeds`) is not constant yet: the survivor query of prp-rng asks
+    /// what feeds the instance, and builds an object index over the whole
+    /// `ex:feeds` table to answer (`rules/query.rs`, `Query::object_index`).
+    fn undo_one(e: &mut Edited) -> usize {
+        let k = e.added;
+        e.added += 1;
+        let subject = NamedNode::new_unchecked(format!("{EX}trial{k}"));
+        let class = NamedNode::new_unchecked(format!("{EX}kind{}", k % 4));
+        let trial = Triple::new(subject, oxrdf::vocab::rdf::TYPE, class);
+        e.r.insert([trial.as_ref()]);
+        let added = e.r.reason().rounds;
+        e.r.remove([trial.as_ref()]);
+        added + e.r.reason().rounds
+    }
+
+    #[test]
+    fn scaling_reasoner_undo_of_an_addition() {
+        let _lock = lock();
+        let make = |n: usize| {
+            let mut text = brick_like(n);
+            text.push_str(
+                "ex:kind0 rdfs:subClassOf ex:kind . ex:kind1 rdfs:subClassOf ex:kind .\n\
+                 ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
+                 ex:kind rdfs:subClassOf ex:thing .\n",
+            );
+            let mut r = loaded(&text);
+            r.reason();
+            Edited { r, n, added: 0 }
+        };
+        let mut work = Vec::new();
+        for n in sizes(2_048) {
+            let mut e = make(n);
+            let closure = e.r.triples().count();
+            for _ in 0..4 {
+                undo_one(&mut e);
+                let d = e.r.profile().deletion;
+                assert_eq!(d.fallback, None, "n = {n}: repaired");
+                assert_eq!(e.r.triples().count(), closure, "n = {n}: the closure before the trial");
+                work.push((e.added, d.overdeleted, d.steps));
+            }
+        }
+        for w in work.chunks(4).collect::<Vec<_>>().windows(2) {
+            assert_eq!(
+                w[0].iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(),
+                w[1].iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(),
+                "the repair's work (overdeleted, steps) by size: {work:?}"
+            );
+        }
+        check(
+            "scaling_reasoner_undo_of_an_addition",
+            Growth::Constant,
+            &sizes(2_048),
+            per_call(make, undo_one),
+        );
+    }
+
     /// One `owl:sameAs` clique of `n` aliases, as the bench's `sameas-clique`
     /// draws it: a chain `a0 owl:sameAs a1`, ..., and 10 triples on each
     /// alias with objects of its own.

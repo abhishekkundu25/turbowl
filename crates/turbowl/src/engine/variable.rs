@@ -218,18 +218,26 @@ impl<T: Ord + Copy> Variable<T> {
     }
 
     /// Removes the tuples of `gone` (sorted) that it holds, between runs;
-    /// returns how many.
+    /// returns how many. Only the batches that hold one are rewritten, so
+    /// removing a few recent tuples costs about their batches' size.
     pub(crate) fn remove(&mut self, gone: &[T]) -> usize {
         debug_assert!(self.to_add.is_empty());
         self.changed();
         let before = self.len();
+        let mut touched = false;
         for batch in &mut self.stable {
+            if !gone.iter().any(|x| batch.contains(x)) {
+                continue;
+            }
             let mut kept = std::mem::take(batch).into_vec();
             retain_absent(&mut kept, gone);
             *batch = Relation::from_sorted(kept);
+            touched = true;
         }
-        self.stable.retain(|batch| !batch.is_empty());
-        self.retier();
+        if touched {
+            self.stable.retain(|batch| !batch.is_empty());
+            self.retier();
+        }
         before - self.len()
     }
 

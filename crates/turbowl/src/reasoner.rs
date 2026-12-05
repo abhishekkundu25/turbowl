@@ -1814,18 +1814,25 @@ impl Base {
         *self = Base::restored(merged);
     }
 
-    /// Removes the base triples among `gone`; returns how many. The vector
-    /// gives back its room when more than a quarter of it is spare.
+    /// Removes the base triples among `gone`; returns how many. Those in
+    /// the hash set leave it; the pairs are rewritten only for the others
+    /// (and the vector gives back its room when more than a quarter of it
+    /// is spare), so removing a recent addition costs O(1).
     fn remove(&mut self, mut gone: Vec<[u32; 3]>) -> usize {
-        gone.retain(|t| self.contains(t));
-        if gone.is_empty() {
-            return 0;
-        }
         gone.sort_unstable_by_key(by_predicate);
         gone.dedup();
-        self.flush();
-        self.merged.remove(&gone);
-        gone.len()
+        let mut recent = 0;
+        gone.retain(|t| match self.recent.remove(t) {
+            true => {
+                recent += 1;
+                false
+            }
+            false => self.merged.contains(t),
+        });
+        if !gone.is_empty() {
+            self.merged.remove(&gone);
+        }
+        recent + gone.len()
     }
 
     /// The bytes the base holds: the pairs and the hash set.
