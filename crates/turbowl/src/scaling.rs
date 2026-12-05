@@ -1553,6 +1553,10 @@ mod reasoner {
     #[test]
     fn scaling_reasoner_undo_of_an_addition() {
         let _lock = lock();
+        // 48 instances of a class of their own per unit of size, so that
+        // the repair's budget (a fortieth of the stored closure) holds its
+        // fixed work (about 2,000 steps) at the smallest size, and so that
+        // the store's type table, which the removal rewrites, grows too.
         let make = |n: usize| {
             let mut text = brick_like(n);
             text.push_str(
@@ -1560,6 +1564,9 @@ mod reasoner {
                  ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
                  ex:kind rdfs:subClassOf ex:thing .\n",
             );
+            for i in 0..48 * n {
+                let _ = writeln!(text, "ex:pad{i} a ex:Pad .");
+            }
             let mut r = loaded(&text);
             r.reason();
             Edited { r, n, added: 0 }

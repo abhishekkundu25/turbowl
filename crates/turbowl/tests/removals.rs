@@ -372,7 +372,7 @@ type Delta = (BTreeSet<String>, BTreeSet<String>);
 /// changes exactly.
 #[test]
 fn a_repair_that_gives_up_late_leaves_the_changes_exact() {
-    let (m, d) = (20, 6000);
+    let (m, d) = (5, 1800);
     let mut base = vec![typed("x", "A")];
     let iri = |s: &str| NamedNode::new(s).unwrap();
     for i in 0..m {
@@ -526,8 +526,8 @@ fn a_full_run_beside_an_equality_class_knows_its_changes() {
     assert_eq!(known, Some(truth));
 }
 
-/// `n` people of a class under five more, and 4,000 unrelated triples.
-fn people(n: usize) -> Vec<Triple> {
+/// `n` people of a class under five more, and `pad` unrelated triples.
+fn people(n: usize, pad: usize) -> Vec<Triple> {
     let iri = |s: &str| NamedNode::new(s).unwrap();
     let sub = iri("http://www.w3.org/2000/01/rdf-schema#subClassOf");
     let mut base = Vec::new();
@@ -543,7 +543,7 @@ fn people(n: usize) -> Vec<Triple> {
             ex(&format!("x{}", (i + 1) % n)),
         ));
     }
-    for i in 0..4000 {
+    for i in 0..pad {
         base.push(Triple::new(ex(&format!("u{i}")), ex("q"), ex(&format!("v{i}"))));
     }
     base
@@ -562,7 +562,7 @@ fn fresh_of(base: &[Triple]) -> Reasoner {
 /// full run.
 #[test]
 fn a_batch_beyond_the_budget_runs_in_full_at_once() {
-    let base = people(200);
+    let base = people(200, 4000);
     let mut r = fresh_of(&base);
     r.track_changes(true);
     let before = closure(&r);
@@ -581,10 +581,11 @@ fn a_batch_beyond_the_budget_runs_in_full_at_once() {
 /// store changes, and the full run takes over.
 #[test]
 fn a_repair_over_its_budget_gives_up() {
-    let base = people(400);
+    // A small closure: the budget is the floor, 4,096 steps.
+    let base = people(400, 0);
     let mut r = fresh_of(&base);
-    // Each person loses five types; the budget of this closure holds fewer.
-    let gone: Vec<Triple> = (0..12).map(|i| typed(&format!("x{i}"), "Person")).collect();
+    // Each person loses six types; the budget holds fewer.
+    let gone: Vec<Triple> = (0..5).map(|i| typed(&format!("x{i}"), "Person")).collect();
     r.remove(gone.iter().map(Triple::as_ref));
     r.reason();
     assert_eq!(r.profile().deletion.fallback, Some("budget"));

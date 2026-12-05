@@ -354,12 +354,20 @@ impl<'a> Query<'a> {
                 table.by_subject()
             };
             let key = if reversed { pattern[2] } else { pattern[0] };
+            let range = |part: &[(u32, u32)]| match key {
+                Some(key) => {
+                    let from = part.partition_point(|t| t.0 < key);
+                    from..from + part[from..].partition_point(|t| t.0 == key)
+                }
+                None => 0..part.len(),
+            };
+            // A scan the budget cannot pay for gives up before it starts,
+            // not when it has spent the budget.
+            if relation.parts().map(|part| range(part).len()).sum::<usize>() > self.budget.left() {
+                return Err("budget");
+            }
             for part in relation.parts() {
-                let from = key.map_or(0, |key| part.partition_point(|t| t.0 < key));
-                for &(a, b) in &part[from..] {
-                    if key.is_some_and(|key| key != a) {
-                        break;
-                    }
+                for &(a, b) in &part[range(part)] {
                     self.spend()?;
                     let (s, o) = if reversed { (b, a) } else { (a, b) };
                     if pattern[0].is_none_or(|want| want == s)
