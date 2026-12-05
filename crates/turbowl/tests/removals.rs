@@ -375,3 +375,115 @@ fn a_repair_that_gives_up_late_leaves_the_changes_exact() {
     assert_eq!(truth.1.len(), m + 1, "x loses its type A and the m restrictions");
     assert_eq!(known, Some(truth));
 }
+
+fn tracked(text: &str) -> Reasoner {
+    let mut r = loaded(text, Switches::default(), Threads::ONE);
+    r.track_changes(true);
+    r
+}
+
+fn set(triples: &[Triple]) -> BTreeSet<String> {
+    triples.iter().map(ToString::to_string).collect()
+}
+
+/// A repaired removal reports what left the closure (the removed
+/// assertion and what followed from it alone) and adds nothing.
+#[test]
+fn a_repaired_removal_reports_its_removals() {
+    let mut r = tracked("ex:A rdfs:subClassOf ex:B . ex:x a ex:A . ex:y a ex:A .");
+    let before = closure(&r);
+    let gone = typed("x", "A");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert!(r.profile().deletion.overdeleted >= 2);
+    let (known, truth) = changes_and_truth(&r, &before);
+    assert_eq!(truth, (BTreeSet::new(), set(&[gone, typed("x", "B")])));
+    assert_eq!(known, Some(truth));
+}
+
+/// A removed assertion that another proof keeps (here a subclass) is no
+/// change to the closure: the changes are known and empty.
+#[test]
+fn a_removal_kept_by_another_proof_changes_nothing() {
+    let mut r = tracked("ex:A rdfs:subClassOf ex:B . ex:x a ex:A, ex:B .");
+    let gone = typed("x", "B");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert_eq!(r.profile().deletion.overdeleted, 0, "kept by the backward proof");
+    let changes = r.last_changes().expect("known");
+    assert!(changes.is_empty(), "{changes:?}");
+}
+
+/// A triple that survives through a proof the backward check does not
+/// take (an intersection, whose list is a helper relation) is overdeleted
+/// and put back: no change.
+#[test]
+fn an_overdeleted_triple_put_back_is_no_change() {
+    let text = "ex:C owl:intersectionOf ( ex:A ex:B ) . ex:x a ex:A, ex:B, ex:C . ex:y a ex:A .";
+    let mut r = tracked(text);
+    let before = closure(&r);
+    let gone = typed("x", "C");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    let d = r.profile().deletion;
+    assert_eq!(d.fallback, None, "repaired");
+    assert!(d.overdeleted > 0 && d.restored > 0, "{d:?}");
+    let (known, truth) = changes_and_truth(&r, &before);
+    assert_eq!(truth, (BTreeSet::new(), BTreeSet::new()));
+    assert_eq!(known, Some(truth));
+}
+
+/// The run after a repaired removal and a first load (one that adds
+/// nothing) reports its changes unknown: the load switched inserted
+/// look-alike blank labels.
+#[test]
+fn a_repair_after_a_first_load_reports_its_changes_unknown() {
+    let mut r = Reasoner::new();
+    r.track_changes(true);
+    let b = oxrdf::BlankNode::new("b_1").unwrap();
+    let schema = Triple::new(ex("A"), oxrdf::vocab::rdfs::SUB_CLASS_OF, ex("B"));
+    let gone = Triple::new(b.clone(), oxrdf::vocab::rdf::TYPE, ex("A"));
+    let kept = Triple::new(ex("y"), oxrdf::vocab::rdf::TYPE, ex("A"));
+    r.insert([schema.as_ref(), gone.as_ref(), kept.as_ref()]);
+    r.reason();
+    r.remove([gone.as_ref()]);
+    r.load_str("", Format::Turtle, None).unwrap();
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert!(r.last_changes().is_none());
+}
+
+/// A cancelled repair keeps no result and knows no changes; the run after
+/// it starts from the base, with no closure before it to diff.
+#[test]
+fn a_cancelled_repair_knows_no_changes() {
+    let mut r = tracked("ex:A rdfs:subClassOf ex:B . ex:x a ex:A . ex:y a ex:A .");
+    let gone = typed("x", "A");
+    r.remove([gone.as_ref()]);
+    assert!(matches!(
+        r.reason_cancellable(&profile::cancel_after(1)),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(r.triples().count(), 0, "no partial result");
+    assert!(r.last_changes().is_none());
+    r.reason();
+    assert!(r.last_changes().is_none(), "no closure before");
+    assert!(!closure(&r).contains(&typed("x", "B").to_string()));
+}
+
+/// A removal beside an `owl:sameAs` class runs in full; with the same
+/// classes after it, its changes are known and exact.
+#[test]
+fn a_full_run_beside_an_equality_class_knows_its_changes() {
+    let mut r = tracked("ex:j owl:sameAs ex:k . ex:A rdfs:subClassOf ex:B . ex:x a ex:A .");
+    let before = closure(&r);
+    let gone = typed("x", "A");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, Some("equality"));
+    let (known, truth) = changes_and_truth(&r, &before);
+    assert_eq!(truth, (BTreeSet::new(), set(&[gone, typed("x", "B")])));
+    assert_eq!(known, Some(truth));
+}

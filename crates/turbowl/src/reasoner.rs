@@ -521,7 +521,9 @@ impl Reasoner {
     /// it added and removed, so that an embedder holding the closure of the
     /// run before applies them instead of reading [`Reasoner::triples`]
     /// whole. Known after an incremental run, where recording costs what
-    /// changed, and after a full run (a removal, a change of switches)
+    /// changed, after a repaired removal (a lookup per triple it
+    /// overdeleted), and after a full run (a removal the repair does not
+    /// take, a change of switches)
     /// whose `owl:sameAs` classes are those of the run before, the case
     /// with no `owl:sameAs` at all included, where it costs one pass over
     /// the stored pairs of both closures, in term ids, decoding nothing.
@@ -1013,11 +1015,16 @@ impl Reasoner {
     fn run(&mut self, full: bool, cancel: Option<&Cancel>) -> Option<usize> {
         let families: Vec<&'static Family> = self.families.iter().filter(|f| f.is_on(self.switches)).collect();
         self.counters = Counters::new(&families);
-        let maintained = !self.removed.is_empty() && self.maintain_removals(&families, cancel)?;
+        // After removals: the triples the repair overdeleted, or `None` when
+        // the run is a full one.
+        let repaired = match self.removed.is_empty() {
+            true => None,
+            false => self.maintain_removals(&families, cancel)?,
+        };
         if cancel.is_some_and(Cancel::is_cancelled) {
             return None;
         }
-        let full = full || (self.state == State::Removed && !maintained);
+        let full = full || (self.state == State::Removed && repaired.is_none());
         self.removed.clear();
         let mut start = full.then(equality::canon);
         if full {
@@ -1084,9 +1091,12 @@ impl Reasoner {
         let (before, after) = (&same_as_itself_before, &self.same_as_itself);
         let recorded = match (old, new) {
             (Some(old), _) => changes::full(&old, before, &self.closure, after, &self.terms, &self.workers, cancel),
-            (None, Some(new)) if !merged => {
-                changes::incremental(new, before, after, &self.closure, &self.terms, cancel).map(Some)
-            }
+            (None, Some(new)) if !merged => match &repaired {
+                Some(affected) => {
+                    changes::repaired(affected, new, before, after, &self.closure, &self.terms, cancel).map(Some)
+                }
+                None => changes::incremental(new, before, after, &self.closure, &self.terms, cancel).map(Some),
+            },
             _ => Ok(None),
         };
         // A tracked run checks once more before it publishes its changes: a

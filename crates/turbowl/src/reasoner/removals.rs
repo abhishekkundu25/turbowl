@@ -21,7 +21,18 @@ impl Reasoner {
         triple[1] != vocab::OWL_SAME_AS.0
     }
 
-    pub(super) fn maintain_removals(&mut self, families: &[&'static Family], cancel: Option<&Cancel>) -> Option<bool> {
+    /// Repairs the stored closure after the pending removals: overdeletes
+    /// what they may have supported, then queues for the forward run the
+    /// overdeleted triples that a rule still derives from what is left.
+    /// Returns the overdeleted triples (sorted), `Some(None)` when the full
+    /// run is due instead (the profile says why), `None` when `cancel`
+    /// stopped it. Nothing changes the store before the last step, so a
+    /// full run after it starts from the closure before.
+    pub(super) fn maintain_removals(
+        &mut self,
+        families: &[&'static Family],
+        cancel: Option<&Cancel>,
+    ) -> Option<Option<Vec<[u32; 3]>>> {
         self.counters.deletion.removed = self.removed.len();
         // Before any work: what the repair does not handle takes the full
         // run at once, never slower than without a repair.
@@ -61,7 +72,7 @@ impl Reasoner {
             .filter(|&t| !backward.proves(&self.closure, &|t| self.base.contains(t), &axioms, t, cancel))
             .collect();
         if delta.is_empty() {
-            return Some(true);
+            return Some(Some(Vec::new()));
         }
         self.maintain_program(&program, &axioms, &mut backward, delta, cancel)
     }
@@ -73,7 +84,7 @@ impl Reasoner {
         backward: &mut Backward,
         mut delta: Vec<[u32; 3]>,
         cancel: Option<&Cancel>,
-    ) -> Option<bool> {
+    ) -> Option<Option<Vec<[u32; 3]>>> {
         let mut affected: FxHashSet<_> = delta.iter().copied().collect();
         let limit = (self.closure.len() / 4).max(64);
         for t in delta.clone() {
@@ -152,7 +163,7 @@ impl Reasoner {
         self.rdf = rdf;
         self.counters.deletion.restored = restored.len();
         self.closure.extend(restored.into_iter().map(|[s, p, o]| (s, p, o)));
-        Some(true)
+        Some(Some(affected))
     }
 
     fn enclose_types(
@@ -183,9 +194,9 @@ impl Reasoner {
     }
 }
 
-fn fallback(counters: &mut Counters, reason: &'static str) -> Option<bool> {
+fn fallback(counters: &mut Counters, reason: &'static str) -> Option<Option<Vec<[u32; 3]>>> {
     counters.deletion.fallback = Some(reason);
-    Some(false)
+    Some(None)
 }
 
 fn record_query(counters: &mut Counters, delta: usize, ns: u64) {

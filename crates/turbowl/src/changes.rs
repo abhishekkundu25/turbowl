@@ -24,7 +24,15 @@
 //!   change's (with `trivial`, plus a walk of eq-ref's lists, below). Once
 //!   a merge or a restart makes the changes unknown, the run stops copying
 //!   and drops the copies.
-//! - **A full run** (after a removal or a change of switches) **whose
+//! - **A repaired run after removals** (`reasoner/removals.rs`; it runs
+//!   only when no two terms are equal): the repair overdeleted a list of
+//!   stored tuples, and the forward run that ends it put back those that
+//!   survive. The closure after removals is within the closure before, so
+//!   the run removed the overdeleted tuples the store no longer holds, and
+//!   added nothing. The work is a lookup per overdeleted tuple, plus the
+//!   copies of the forward run's deltas.
+//! - **A full run** (after a removal the repair does not take, or a change
+//!   of switches) **whose
 //!   canon is that of the run before** (no `owl:sameAs` between terms, the
 //!   usual case, or the same classes with the same representatives): the
 //!   store before the run is kept aside until the run ends, and each
@@ -203,6 +211,50 @@ pub(crate) fn incremental(
     let (added, removed) = sides.stored_changes(&new, &[]);
     drop(new);
     expand(canon, terms, added, removed, checks)
+}
+
+/// The changes of a repair after removals and the forward run that ends
+/// it, under a canon with no class (the repair runs only then). `affected`
+/// holds the tuples the repair overdeleted (sorted), `new` every tuple the
+/// forward run's deltas held: the overdeleted tuples it put back, and what
+/// follows from them. The closure after removals is within the closure
+/// before, and the store before the forward run held the closure before
+/// without `affected`: so the run removed the overdeleted tuples that the
+/// store does not hold now, and added none (a tuple of `new` that was not
+/// overdeleted would be one, and is reported as one). The work is a lookup
+/// per overdeleted tuple and the sort of `new`. `before` and `after` are
+/// eq-ref's lists, as for [`incremental`]. [`Stopped`] when `cancel` was
+/// tripped.
+pub(crate) fn repaired(
+    affected: &[[u32; 3]],
+    mut new: Vec<[u32; 3]>,
+    before: &[u32],
+    after: &[u32],
+    store: &Store,
+    terms: &Dictionary,
+    cancel: Option<&Cancel>,
+) -> Result<Recorded, Stopped> {
+    let checks = Checks(cancel);
+    checks.stop()?;
+    debug_assert!(store.canon().is_empty(), "a repair runs with no class");
+    new.sort_unstable();
+    new.dedup();
+    let held = |t: [u32; 3]| store.contains(t[0], t[1], t[2]);
+    let gained: Vec<[u32; 3]> = new.into_iter().filter(|t| affected.binary_search(t).is_err()).collect();
+    debug_assert!(gained.is_empty(), "a removal adds nothing to the closure: {gained:?}");
+    let lost: Vec<[u32; 3]> = affected.iter().copied().filter(|&t| !held(t)).collect();
+    checks.stop()?;
+    let was_held = |t: [u32; 3]| (held(t) && gained.binary_search(&t).is_err()) || lost.binary_search(&t).is_ok();
+    let sides = Sides {
+        same: store.canon().find(crate::term::vocab::OWL_SAME_AS.0),
+        before,
+        after,
+        held_before: &was_held,
+        held_after: &held,
+    };
+    let (added, removed) = sides.stored_changes(&gained, &lost);
+    drop((gained, lost));
+    expand(store.canon(), terms, added, removed, checks)
 }
 
 /// The changes of a full run from `old`, the store of the run before

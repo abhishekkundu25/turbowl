@@ -12,7 +12,11 @@
 //! core once; the incremental test inserts the input in random batches with
 //! `reason()` between, then removes a random part and runs again, then puts
 //! it back and runs again, and each state must equal a full evaluation of
-//! its base.
+//! its base. The removal test reasons over the whole input, then removes
+//! one to four random base triples eight times, with `reason()` after each:
+//! each state must equal a full evaluation of its base, and each run's
+//! changes, when known, must be the reference's difference (nothing added);
+//! a run the profile says was repaired must know them.
 //!
 //! Every iteration runs the core twice, side by side: at one thread
 //! (`Threads::ONE`) and at all cores with every round in parallel however
@@ -798,6 +802,7 @@ fn removals(
     }
     let cancel = cancels(9);
     let mut stopped = 0;
+    let mut previous = whole;
     for step in 0..8 {
         let mut ordered: Vec<_> = base.iter().cloned().collect();
         ordered.sort_by_cached_key(ToString::to_string);
@@ -812,16 +817,24 @@ fn removals(
         for t in &gone {
             base.remove(t);
         }
-        if let Some(c) = cancel.filter(|c| c.run == step + 1) {
-            stopped += twins.cancel_at(c.run_check)?;
-        }
-        twins.reason()?;
         let Some(expected) = reference(&base, switches) else {
             return Ok(Done::TooLarge);
         };
+        if let Some(c) = cancel.filter(|c| c.run == step + 1) {
+            let cancelled = twins.cancel_at(c.run_check)?;
+            stopped += cancelled;
+            if cancelled == 0 {
+                // The run reached its end: the next one has nothing to do.
+                previous = expected.clone();
+            }
+        }
+        twins.reason()?;
         if let Some(diff) = difference(&expected, &core_state(&twins.one)) {
             return Err(format!("removal step {step}, removed {gone:?}:\n{diff}"));
         }
+        removal_changes(&twins.one, &previous.0, &expected.0)
+            .map_err(|why| format!("removal step {step}, removed {gone:?}: {why}"))?;
+        previous = expected;
     }
     let mut final_input: Vec<_> = base.into_iter().collect();
     final_input.sort_by_cached_key(ToString::to_string);
@@ -830,6 +843,33 @@ fn removals(
         proofs,
         cancelled: stopped,
     })
+}
+
+/// The changes of a run after removals only, against the reference's
+/// closures before and after: nothing added, and the reference's
+/// difference removed. A repaired run (no fallback in the profile) knows
+/// its changes.
+fn removal_changes(r: &Reasoner, before: &HashSet<Triple>, after: &HashSet<Triple>) -> Result<(), String> {
+    let deletion = r.profile().deletion;
+    let Some(c) = r.last_changes() else {
+        if deletion.removed > 0 && deletion.fallback.is_none() {
+            return Err(format!("a repaired run does not know its changes: {deletion:?}"));
+        }
+        return Ok(());
+    };
+    if let Some(t) = c.added().next() {
+        return Err(format!("a run after removals added {t} ({deletion:?})"));
+    }
+    let removed: HashSet<Triple> = c.removed().collect();
+    let want: HashSet<Triple> = before.difference(after).cloned().collect();
+    if removed != want {
+        let missing: Vec<String> = want.difference(&removed).map(ToString::to_string).collect();
+        let extra: Vec<String> = removed.difference(&want).map(ToString::to_string).collect();
+        return Err(format!(
+            "the removed triples are not the reference's difference ({deletion:?}): missing {missing:?}, extra {extra:?}"
+        ));
+    }
+    Ok(())
 }
 
 #[test]
