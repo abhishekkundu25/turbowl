@@ -16,7 +16,9 @@
 //! one to four random base triples eight times, with `reason()` after each:
 //! each state must equal a full evaluation of its base, and each run's
 //! changes, when known, must be the reference's difference (nothing added);
-//! a run the profile says was repaired must know them. Its last state
+//! a run the profile says was repaired must know them. The shard prints
+//! how many runs after removals were repaired, and why the others ran in
+//! full. Its last state
 //! must prove the first 8 (CHAOS_EXPLAINED) inferred triples and
 //! diagnostics of a fresh
 //! reasoner over the same base, each proof checked by the reference rules.
@@ -688,6 +690,10 @@ fn run(
         }
     }
     let total: usize = compared.values().sum();
+    let paths = PATHS.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if !paths.is_empty() {
+        say(&format!("{kind} shard {k}: runs after removals by path: {paths:?}"));
+    }
     say(&format!(
         "{kind} shard {k}: {total} compared ({compared:?}), {proofs} proofs checked, {cancelled} runs cancelled; not compared: {too_large} too large for the reference"
     ));
@@ -837,6 +843,7 @@ fn removals(
         }
         removal_changes(&twins.one, &previous.0, &expected.0)
             .map_err(|why| format!("removal step {step}, removed {gone:?}: {why}"))?;
+        count_path(&twins.one);
         previous = expected;
     }
     let mut final_input: Vec<_> = base.into_iter().collect();
@@ -888,6 +895,22 @@ fn same_proofs_as_fresh(r: &Reasoner, input: &[Triple], switches: Switches) -> R
         })?;
     }
     Ok(())
+}
+
+thread_local! {
+    /// The removal test's runs on this thread (one shard), by the path the
+    /// one-thread reasoner took: `repaired`, or why it ran in full.
+    static PATHS: std::cell::RefCell<std::collections::BTreeMap<&'static str, usize>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Counts the path the last run of `r` took, for the shard's summary.
+fn count_path(r: &Reasoner) {
+    let deletion = r.profile().deletion;
+    if deletion.removed > 0 {
+        let path = deletion.fallback.unwrap_or("repaired");
+        PATHS.with(|p| *p.borrow_mut().entry(path).or_default() += 1);
+    }
 }
 
 /// The changes of a run after removals only, against the reference's
