@@ -34,45 +34,58 @@ use std::mem::size_of;
 /// rounds and steps of every attempt, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
-    /// The last run's deletion maintenance, for the benchmark adapter.
+    /// The repair of the last run after removals, when one was due: what
+    /// it did, or why the run was a full one instead.
     pub deletion: Deletion,
     /// The rule families that ran (those the switches leave on), in table
     /// order: the order of [`Round::emitted`] and [`Round::family_ns`].
     pub families: Vec<&'static str>,
-    /// One per forward round or deletion-query pass, in order. Query passes
-    /// report wall time and candidate counts; native family counters are zero.
+    /// One per round, in order.
     pub rounds: Vec<Round>,
     /// One per step, in order. A step applies what came before it (the
     /// run's input, or a round's output) and ends with the next round's
-    /// delta. Forward evaluation has one step more than rounds: its last
-    /// step finds nothing new, or stops the attempt for a restart. Deletion
-    /// queries do not advance store steps.
+    /// delta. Each attempt of a run has one step more than rounds: its last
+    /// step finds nothing new, or stops the attempt for a restart.
     pub steps: Vec<Step>,
     /// The bytes the reasoner holds, computed when the profile is read.
     pub memory: Memory,
 }
 
-/// Work done to maintain a closure after base facts were removed.
+/// The repair of a run after removals (`reasoner/removals.rs`): it
+/// overdeletes what the removed triples may have supported, puts back
+/// what a rule still derives, and the run's forward rounds derive the
+/// rest. All zero (and no fallback) for a run that followed no removal.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Deletion {
-    /// Base triples considered for deletion maintenance in this run.
+    /// The base triples removed since the run before.
     pub removed: usize,
-    /// Closure triples tentatively retracted.
+    /// The stored triples the repair overdeleted.
     pub overdeleted: usize,
-    /// Retracted triples queued for rederivation.
+    /// The overdeleted triples a rule still derived, queued for the
+    /// forward rounds.
     pub restored: usize,
-    /// Why maintenance used full reasoning instead, when it did.
+    /// The repair's query passes: overdeletion's, then the survivors'.
+    pub passes: usize,
+    /// The repair's work budget, in steps (a share of the stored closure).
+    pub budget: usize,
+    /// The steps of the budget it spent.
+    pub steps: usize,
+    /// The repair's time, before the forward rounds, in nanoseconds.
+    pub ns: u64,
+    /// Why the run was a full one instead of a repair, when it was:
+    /// `configuration`, `equality`, `findings`, `cost` (decided before any
+    /// work), `budget`, `unbound_query`, `builtin_query` or
+    /// `invalid_counts` (after some).
     pub fallback: Option<&'static str>,
 }
 
-/// One forward round or deletion-query pass.
+/// One round: every family that is on, run once over the store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Round {
     /// The tuples new in the store when the round starts (each table's
     /// recent part, by subject): the first round's input is the run's, a
     /// later round's is what the step before it found new. A tuple that an
-    /// `owl:sameAs` merge rewrote is new again. During deletion queries this
-    /// counts the candidate facts being processed.
+    /// `owl:sameAs` merge rewrote is new again.
     pub delta: usize,
     /// The tuples each family emitted, duplicates and known tuples
     /// included (its rule instances), in [`Profile::families`] order.

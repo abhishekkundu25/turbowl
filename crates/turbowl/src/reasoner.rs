@@ -1040,7 +1040,7 @@ impl Reasoner {
         let tracked = self.track;
         let mut restarted = false;
         let mut found = Vec::new();
-        let mut rounds = self.counters.delta.len();
+        let mut rounds = 0;
         loop {
             if let Some(canon) = start.take() {
                 self.start(&families, canon);

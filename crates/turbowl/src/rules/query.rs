@@ -6,6 +6,41 @@ use crate::Cancel;
 use crate::engine::Store;
 use crate::term::vocab;
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::cell::Cell;
+
+/// The work a repair may still do, in steps, shared by its queries and its
+/// backward proofs: a step is a rule tried, a join, a stored tuple read, or
+/// an entry of an object index built. Spent out, the repair gives up and the
+/// full run is due.
+#[derive(Debug)]
+pub(crate) struct Budget {
+    left: Cell<usize>,
+    total: usize,
+}
+
+impl Budget {
+    pub(crate) fn new(total: usize) -> Self {
+        Self {
+            left: Cell::new(total),
+            total,
+        }
+    }
+
+    /// Takes `n` steps; false (and none left) when fewer are left.
+    pub(crate) fn spend(&self, n: usize) -> bool {
+        let left = self.left.get();
+        self.left.set(left.saturating_sub(n));
+        left >= n
+    }
+
+    pub(crate) fn left(&self) -> usize {
+        self.left.get()
+    }
+
+    pub(crate) fn spent(&self) -> usize {
+        self.total - self.left.get()
+    }
+}
 
 type Fact = (RelId, Vec<u32>);
 type Call = (RelId, Vec<Option<u32>>);
@@ -31,7 +66,9 @@ pub(crate) struct Query<'a> {
     pending: Vec<Call>,
     building: bool,
     deleted_helpers: FxHashSet<Fact>,
-    left: usize,
+    budget: &'a Budget,
+    /// Steps taken, for the cancel check every 64.
+    steps: usize,
     live: Vec<bool>,
     objects: FxHashMap<u32, Vec<(u32, u32)>>,
     exits: Vec<Vec<[Projection; 3]>>,
@@ -41,7 +78,7 @@ pub(crate) struct Query<'a> {
 }
 
 impl<'a> Query<'a> {
-    pub(crate) fn new(program: &'a Compiled, store: &'a Store, cancel: Option<&'a Cancel>) -> Self {
+    pub(crate) fn new(program: &'a Compiled, store: &'a Store, budget: &'a Budget, cancel: Option<&'a Cancel>) -> Self {
         let mut live = vec![false; program.relations.len()];
         live[T as usize] = true;
         loop {
@@ -71,7 +108,8 @@ impl<'a> Query<'a> {
             pending: Vec::new(),
             building: false,
             deleted_helpers: FxHashSet::default(),
-            left: 100_000,
+            budget,
+            steps: 0,
             live,
             objects: FxHashMap::default(),
             exits: Vec::new(),
@@ -92,10 +130,10 @@ impl<'a> Query<'a> {
     }
 
     fn spend(&mut self) -> Result<(), &'static str> {
-        if self.left == 0 || (self.left.is_multiple_of(64) && self.cancel.is_some_and(Cancel::check)) {
-            return Err("query_limit");
+        self.steps += 1;
+        if !self.budget.spend(1) || (self.steps.is_multiple_of(64) && self.cancel.is_some_and(Cancel::check)) {
+            return Err("budget");
         }
-        self.left -= 1;
         Ok(())
     }
 
@@ -120,6 +158,7 @@ impl<'a> Query<'a> {
                     if atom.rel != rel {
                         continue;
                     }
+                    self.spend()?;
                     let mut bindings = vec![None; rule.vars];
                     if !bind(&atom.args, &tuple, &mut bindings) {
                         continue;
@@ -144,6 +183,7 @@ impl<'a> Query<'a> {
 
     pub(crate) fn supports(&mut self, goal: [u32; 3]) -> Result<bool, &'static str> {
         for &i in &self.program.by_head[T as usize] {
+            self.spend()?;
             let rule = &self.program.rules[i];
             let mut bindings = vec![None; rule.vars];
             if bind(&rule.head.args, &goal, &mut bindings) && !self.join(rule, bindings, 0)?.is_empty() {
@@ -295,10 +335,9 @@ impl<'a> Query<'a> {
             {
                 let from = index.partition_point(|t| t.0 < o);
                 let len = index[from..].partition_point(|t| t.0 == o);
-                if len > self.left {
-                    return Err("query_limit");
+                if !self.budget.spend(len) {
+                    return Err("budget");
                 }
-                self.left -= len;
                 let hidden = self.hidden;
                 out.extend(
                     index[from..from + len]
@@ -385,11 +424,11 @@ impl<'a> Query<'a> {
         let Some(table) = self.store.table(p) else {
             return;
         };
-        if table.by_object().is_some() || table.by_subject().len() > self.left {
+        if table.by_object().is_some() || table.by_subject().len() > self.budget.left() {
             return;
         }
         let mut index: Vec<_> = table.by_subject().all().iter().map(|(s, o)| (o, s)).collect();
-        self.left -= index.len();
+        self.budget.spend(index.len());
         index.sort_unstable();
         self.objects.insert(p, index);
     }

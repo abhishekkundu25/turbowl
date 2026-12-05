@@ -285,8 +285,9 @@
 //!
 //! Everything else (term ids, the dictionary, relations, the engine, the
 //! rule families) is internal: see `CONTEXT.md` for the words.
-//! `profile::Deletion` exposes maintenance counts and fallback reasons for
-//! the benchmark adapter alongside the existing reasoning counters.
+//! [`profile::Deletion`] (in [`profile::Profile`]) is public for the bench's
+//! removal-cost example (`crates/bench/examples/removal_cost.rs`): what a
+//! repair after removals did, or why the run was a full one.
 
 mod cancel;
 mod changes;

@@ -1,4 +1,5 @@
 use super::program::{Arg, Body, Compiled, Rule, T};
+use super::query::Budget;
 use crate::Cancel;
 use crate::engine::Store;
 use crate::term::vocab;
@@ -22,6 +23,7 @@ struct Search<'a> {
     proved: &'a mut FxHashSet<[u32; 3]>,
     checked: FxHashSet<[u32; 3]>,
     left: &'a mut usize,
+    budget: &'a Budget,
     cancel: Option<&'a Cancel>,
 }
 
@@ -48,7 +50,8 @@ impl Backward {
         }
     }
 
-    /// Only a grounded proof returns true. Exhaustion or unsupported helper
+    /// Only a grounded proof returns true. Exhaustion (of its own 1,024
+    /// steps or of `budget`, which it also spends) or unsupported helper
     /// relations leave the fact to DRed.
     pub(crate) fn proves(
         &mut self,
@@ -56,6 +59,7 @@ impl Backward {
         base: &dyn Fn(&[u32; 3]) -> bool,
         axioms: &FxHashSet<[u32; 3]>,
         goal: [u32; 3],
+        budget: &Budget,
         cancel: Option<&Cancel>,
     ) -> bool {
         if base(&goal) || axioms.contains(&goal) || self.proved.contains(&goal) {
@@ -72,6 +76,7 @@ impl Backward {
             proved: &mut self.proved,
             checked: FxHashSet::default(),
             left: &mut self.left,
+            budget,
             cancel,
         }
         .prove(goal, 0)
@@ -101,7 +106,10 @@ fn bind(args: &[Arg], triple: [u32; 3], bindings: &mut [Option<u32>]) -> bool {
 
 impl Search<'_> {
     fn spend(&mut self) -> bool {
-        if *self.left == 0 || ((*self.left).is_multiple_of(64) && self.cancel.is_some_and(Cancel::check)) {
+        if *self.left == 0
+            || !self.budget.spend(1)
+            || ((*self.left).is_multiple_of(64) && self.cancel.is_some_and(Cancel::check))
+        {
             return false;
         }
         *self.left -= 1;

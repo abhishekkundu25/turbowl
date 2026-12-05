@@ -39,9 +39,15 @@ fn a_small_deletion_starts_from_the_affected_facts() {
     let summary = r.reason();
     assert!(!closure(&r).contains(&typed("x", "B").to_string()));
     assert_eq!(summary.base + summary.inferred, r.triples().count());
-    assert_eq!(r.profile().rounds.first().unwrap().delta, 2);
-    assert!(r.profile().rounds.iter().all(|round| round.delta < 16));
-    assert_eq!(r.profile().deletion.fallback, None);
+    let profile = r.profile();
+    let d = &profile.deletion;
+    assert_eq!(
+        (d.fallback, d.removed, d.overdeleted, d.restored),
+        (None, 1, 2, 0),
+        "{d:?}"
+    );
+    assert!(d.passes > 0 && d.steps > 0 && d.steps <= d.budget, "{d:?}");
+    assert!(profile.rounds.is_empty(), "nothing put back: no forward round");
 }
 
 #[test]
@@ -370,7 +376,11 @@ fn a_repair_that_gives_up_late_leaves_the_changes_exact() {
     let before = closure(&r);
     r.remove([base[0].as_ref()]);
     r.reason();
-    assert!(r.profile().deletion.fallback.is_some(), "{:?}", r.profile().deletion);
+    let d = r.profile().deletion;
+    assert!(
+        d.fallback == Some("budget") && d.overdeleted > 0,
+        "gives up in the survivor pass: {d:?}"
+    );
     let (known, truth) = changes_and_truth(&r, &before);
     assert_eq!(truth.1.len(), m + 1, "x loses its type A and the m restrictions");
     assert_eq!(known, Some(truth));
@@ -486,4 +496,70 @@ fn a_full_run_beside_an_equality_class_knows_its_changes() {
     let (known, truth) = changes_and_truth(&r, &before);
     assert_eq!(truth, (BTreeSet::new(), set(&[gone, typed("x", "B")])));
     assert_eq!(known, Some(truth));
+}
+
+/// `n` people of a class under five more, and 4,000 unrelated triples.
+fn people(n: usize) -> Vec<Triple> {
+    let iri = |s: &str| NamedNode::new(s).unwrap();
+    let sub = iri("http://www.w3.org/2000/01/rdf-schema#subClassOf");
+    let mut base = Vec::new();
+    for k in 0..5 {
+        let class = if k == 0 { ex("Person") } else { ex(&format!("K{k}")) };
+        base.push(Triple::new(class, sub.clone(), ex(&format!("K{}", k + 1))));
+    }
+    for i in 0..n {
+        base.push(typed(&format!("x{i}"), "Person"));
+        base.push(Triple::new(
+            ex(&format!("x{i}")),
+            ex("knows"),
+            ex(&format!("x{}", (i + 1) % n)),
+        ));
+    }
+    for i in 0..4000 {
+        base.push(Triple::new(ex(&format!("u{i}")), ex("q"), ex(&format!("v{i}"))));
+    }
+    base
+}
+
+/// The same base reasoned afresh, for the closure and the diagnostics.
+fn fresh_of(base: &[Triple]) -> Reasoner {
+    let mut r = Reasoner::new();
+    r.insert(base.iter().map(Triple::as_ref));
+    r.reason();
+    r
+}
+
+/// More removals than the repair's budget holds run in full at once,
+/// before any repair work: a batch that large costs a repair more than a
+/// full run.
+#[test]
+fn a_batch_beyond_the_budget_runs_in_full_at_once() {
+    let base = people(200);
+    let mut r = fresh_of(&base);
+    r.track_changes(true);
+    let before = closure(&r);
+    let gone: Vec<Triple> = (0..100).map(|i| typed(&format!("x{i}"), "Person")).collect();
+    r.remove(gone.iter().map(Triple::as_ref));
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, Some("cost"));
+    let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
+    assert_eq!(closure(&r), closure(&fresh_of(&kept)));
+    let (known, truth) = changes_and_truth(&r, &before);
+    assert_eq!(known, Some(truth));
+}
+
+/// A repair that would need more work than its budget (a share of the
+/// stored closure) gives up as soon as the budget is spent, before the
+/// store changes, and the full run takes over.
+#[test]
+fn a_repair_over_its_budget_gives_up() {
+    let base = people(400);
+    let mut r = fresh_of(&base);
+    // Each person loses five types; the budget of this closure holds fewer.
+    let gone: Vec<Triple> = (0..12).map(|i| typed(&format!("x{i}"), "Person")).collect();
+    r.remove(gone.iter().map(Triple::as_ref));
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, Some("budget"));
+    let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
+    assert_eq!(closure(&r), closure(&fresh_of(&kept)));
 }

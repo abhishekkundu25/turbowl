@@ -1,7 +1,57 @@
+//! The repair of the stored closure after removals (`Reasoner::remove`,
+//! a `set_base` that only removes): overdeletion, then the overdeleted
+//! triples that a rule still derives from what is left are put back, and
+//! the forward run that follows derives the rest. The rules are the rule
+//! program's (`rules/program.rs`), read backwards (`rules/backward.rs`)
+//! and forwards (`rules/query.rs`).
+//!
+//! # When the full run is due instead
+//!
+//! Decided before any work, never slower than the full run it replaces:
+//!
+//! - the switches `trivial` or `literal-values`, or another family table
+//!   than the standard one (`configuration`);
+//! - any `owl:sameAs` class in the store, or a removed `owl:sameAs`
+//!   triple (`equality`);
+//! - findings in the closure (`findings`): the repair would have to find
+//!   them again over the whole closure;
+//! - more removals than the work budget allows for (`cost`).
+//!
+//! The work budget is a share of the stored closure ([`BUDGET_SHARE`],
+//! at least [`BUDGET_FLOOR`] steps): a step costs about what a stored
+//! triple costs a full run, so a repair that spends its budget out and
+//! gives up (`budget`) has cost a few percent of the full run that
+//! follows. The
+//! queries, the backward proofs and each overdeleted triple spend it. A
+//! repair also gives up on a head about `owl:sameAs` (`equality`) and on
+//! a query it cannot run. Nothing changes the store before its last step,
+//! so a full run after it starts from (and diffs against) the closure
+//! before.
+
 use super::*;
 use crate::rules::backward::Backward;
 use crate::rules::program::{Compiled, program};
-use crate::rules::query::Query;
+use crate::rules::query::{Budget, Query};
+
+/// The share of the stored closure a repair may spend, in steps: one step
+/// per this many stored triples. On the LUBM subsets a step costs 0.4 to
+/// 1.4 times what a stored triple costs a full run (indicative,
+/// `docs/verification/2026-12-06-removals.md`), so a repair that spends
+/// its budget out and gives up has cost 1 to 4% of the full run after it.
+const BUDGET_SHARE: usize = 40;
+
+/// The least budget, in steps (about 0.2 ms), so that a small closure is
+/// repaired too.
+const BUDGET_FLOOR: usize = 4096;
+
+/// The steps a removal is counted at before any work: a batch of more
+/// removals than the budget holds at this rate runs in full at once. A
+/// removal on the LUBM subsets takes thousands.
+const PER_REMOVAL: usize = 256;
+
+/// The steps each overdeleted triple spends: its removal, its survivor
+/// query and its share of the forward run that ends the repair.
+const PER_OVERDELETED: usize = 16;
 
 impl Reasoner {
     pub(super) fn queue_removals(&mut self, gone: Vec<[u32; 3]>) {
@@ -17,45 +67,58 @@ impl Reasoner {
 
     /// A triple the repair can retract: not `owl:sameAs` (the canon is
     /// empty whenever a repair runs, so no term has another member).
-    fn deletion_is_safe(&self, triple: &[u32; 3]) -> bool {
+    fn deletion_is_safe(triple: &[u32; 3]) -> bool {
         triple[1] != vocab::OWL_SAME_AS.0
     }
 
-    /// Repairs the stored closure after the pending removals: overdeletes
-    /// what they may have supported, then queues for the forward run the
-    /// overdeleted triples that a rule still derives from what is left.
-    /// Returns the overdeleted triples (sorted), `Some(None)` when the full
-    /// run is due instead (the profile says why), `None` when `cancel`
-    /// stopped it. Nothing changes the store before the last step, so a
-    /// full run after it starts from the closure before.
+    /// Repairs the stored closure after the pending removals (see the
+    /// module doc). Returns the overdeleted triples (sorted), `Some(None)`
+    /// when the full run is due instead (the profile says why), `None`
+    /// when `cancel` stopped it.
     pub(super) fn maintain_removals(
         &mut self,
         families: &[&'static Family],
         cancel: Option<&Cancel>,
     ) -> Option<Option<Vec<[u32; 3]>>> {
+        let start = Clock::now();
+        self.removed.sort_unstable();
+        self.removed.dedup();
+        let budget = Budget::new((self.closure.len() / BUDGET_SHARE).max(BUDGET_FLOOR));
         self.counters.deletion.removed = self.removed.len();
-        // Before any work: what the repair does not handle takes the full
-        // run at once, never slower than without a repair.
+        self.counters.deletion.budget = budget.left();
+        let repaired = self.repair(families, &budget, cancel);
+        self.counters.deletion.steps = budget.spent();
+        self.counters.deletion.ns = start.elapsed_ns();
+        let repaired = repaired?;
+        if let Err(reason) = &repaired {
+            self.counters.deletion.fallback = Some(reason);
+        }
+        Some(repaired.ok())
+    }
+
+    /// [`Reasoner::maintain_removals`]'s work: `Err` with the reason when
+    /// the full run is due.
+    fn repair(
+        &mut self,
+        families: &[&'static Family],
+        budget: &Budget,
+        cancel: Option<&Cancel>,
+    ) -> Option<Result<Vec<[u32; 3]>, &'static str>> {
+        // Before any work: what the repair does not take.
         if self.switches.is_on(Switch::Trivial)
             || self.switches.is_on(Switch::LiteralValues)
             || !std::ptr::eq(self.families, FAMILIES)
         {
-            return fallback(&mut self.counters, "configuration");
+            return Some(Err("configuration"));
         }
-        // Any `owl:sameAs` class: a removal may split it.
-        if !self.closure.canon().is_empty() {
-            return fallback(&mut self.counters, "equality");
+        if !self.closure.canon().is_empty() || !self.removed.iter().all(Self::deletion_is_safe) {
+            return Some(Err("equality"));
         }
-        // Findings: the repair would have to find them again over the whole
-        // closure.
         if !self.findings.is_empty() {
-            return fallback(&mut self.counters, "findings");
+            return Some(Err("findings"));
         }
-        let limit = (self.base.len() / 8).clamp(16, 4096);
-        self.removed.sort_unstable();
-        self.removed.dedup();
-        if self.removed.len() > limit || self.removed.iter().any(|t| !self.deletion_is_safe(t)) {
-            return fallback(&mut self.counters, "batch_or_equality");
+        if self.removed.len().saturating_mul(PER_REMOVAL) > budget.left() {
+            return Some(Err("cost"));
         }
         let axioms: FxHashSet<[u32; 3]> = families
             .iter()
@@ -64,115 +127,135 @@ impl Reasoner {
             .collect();
         let program = program().compile(self.switches, &self.terms);
         let mut backward = Backward::new(&program);
-        let delta: Vec<_> = self
-            .removed
-            .iter()
-            .copied()
-            .filter(|t| !axioms.contains(t))
-            .filter(|&t| !backward.proves(&self.closure, &|t| self.base.contains(t), &axioms, t, cancel))
-            .collect();
-        if delta.is_empty() {
-            return Some(Some(Vec::new()));
+        let base = |t: &[u32; 3]| self.base.contains(t);
+        let mut delta = Vec::new();
+        for &t in &self.removed {
+            if !axioms.contains(&t) && !backward.proves(&self.closure, &base, &axioms, t, budget, cancel) {
+                delta.push(t);
+            }
         }
-        self.maintain_program(&program, &axioms, &mut backward, delta, cancel)
+        if cancel.is_some_and(Cancel::check) {
+            return None;
+        }
+        let mut passes = 0;
+        let overdeleted = self.overdelete(&program, &axioms, &mut backward, delta, budget, &mut passes, cancel);
+        self.counters.deletion.passes = passes;
+        let affected = match overdeleted? {
+            Ok(affected) => affected,
+            Err(reason) => return Some(Err(reason)),
+        };
+        Some(self.put_back(&program, affected, budget, cancel)?)
     }
 
-    fn maintain_program(
-        &mut self,
+    /// The triples `delta` (removed, with no other proof the backward check
+    /// finds) may have supported, transitively, with `delta`: the
+    /// overdeleted set. Every subject that loses a type loses every type
+    /// that is not a base triple or an axiom.
+    fn overdelete(
+        &self,
         program: &Compiled,
         axioms: &FxHashSet<[u32; 3]>,
         backward: &mut Backward,
         mut delta: Vec<[u32; 3]>,
+        budget: &Budget,
+        passes: &mut usize,
         cancel: Option<&Cancel>,
-    ) -> Option<Option<Vec<[u32; 3]>>> {
-        let mut affected: FxHashSet<_> = delta.iter().copied().collect();
-        let limit = (self.closure.len() / 4).max(64);
+    ) -> Option<Result<FxHashSet<[u32; 3]>, &'static str>> {
+        let mut affected: FxHashSet<[u32; 3]> = FxHashSet::default();
+        if !budget.spend(delta.len() * PER_OVERDELETED) {
+            return Some(Err("budget"));
+        }
+        affected.extend(delta.iter().copied());
         for t in delta.clone() {
-            if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, limit) {
-                return fallback(&mut self.counters, "affected_set");
+            if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, budget) {
+                return Some(Err("budget"));
             }
         }
-        if affected.len() > limit {
-            return fallback(&mut self.counters, "affected_set");
-        }
-        {
-            let mut query = Query::new(program, &self.closure, cancel);
-            while !delta.is_empty() {
-                if cancel.is_some_and(Cancel::check) {
-                    return None;
+        let base = |t: &[u32; 3]| self.base.contains(t);
+        let mut query = Query::new(program, &self.closure, budget, cancel);
+        while !delta.is_empty() {
+            if cancel.is_some_and(Cancel::check) {
+                return None;
+            }
+            *passes += 1;
+            let heads = match query.dependents(&delta, &|t| affected.contains(t) || base(t) || axioms.contains(t)) {
+                Ok(heads) => heads,
+                Err(reason) => return Some(Err(reason)),
+            };
+            delta.clear();
+            for t in heads {
+                if !self.closure.contains(t[0], t[1], t[2]) || affected.contains(&t) || base(&t) || axioms.contains(&t)
+                {
+                    continue;
                 }
-                let start = Clock::now();
-                let heads = match query.dependents(&delta, &|t| {
-                    affected.contains(t) || self.base.contains(t) || axioms.contains(t)
-                }) {
-                    Ok(heads) => heads,
-                    Err(reason) => return fallback(&mut self.counters, reason),
-                };
-                record_query(&mut self.counters, delta.len(), start.elapsed_ns());
-                delta.clear();
-                for t in heads {
-                    if !self.closure.contains(t[0], t[1], t[2]) {
-                        continue;
-                    }
-                    if !self.deletion_is_safe(&t) {
-                        return fallback(&mut self.counters, "equality");
-                    }
-                    if affected.contains(&t) || self.base.contains(&t) || axioms.contains(&t) {
-                        continue;
-                    }
-                    if backward.proves(&self.closure, &|t| self.base.contains(t), axioms, t, cancel) {
-                        continue;
-                    }
-                    affected.insert(t);
-                    delta.push(t);
-                    if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, limit)
-                    {
-                        return fallback(&mut self.counters, "affected_set");
-                    }
+                if !Self::deletion_is_safe(&t) {
+                    return Some(Err("equality"));
                 }
-                if affected.len() > limit {
-                    return fallback(&mut self.counters, "affected_set");
+                if backward.proves(&self.closure, &base, axioms, t, budget, cancel) {
+                    continue;
+                }
+                if !budget.spend(PER_OVERDELETED) {
+                    return Some(Err("budget"));
+                }
+                affected.insert(t);
+                delta.push(t);
+                if t[1] == vocab::RDF_TYPE.0 && !self.enclose_types(t[0], axioms, &mut affected, &mut delta, budget) {
+                    return Some(Err("budget"));
                 }
             }
         }
-        // What can still give up runs before the store changes, so that a
-        // full run after it starts from the closure before (and diffs
-        // against it): the survivors are found with the overdeleted triples
-        // hidden, and their removal is the last step.
+        Some(Ok(affected))
+    }
+
+    /// Finds the overdeleted triples a rule still derives from what is left
+    /// (with the overdeleted ones hidden), then, as the last step, removes
+    /// the overdeleted triples from the store and queues those for the
+    /// forward run. Returns the overdeleted triples, sorted.
+    fn put_back(
+        &mut self,
+        program: &Compiled,
+        affected: FxHashSet<[u32; 3]>,
+        budget: &Budget,
+        cancel: Option<&Cancel>,
+    ) -> Option<Result<Vec<[u32; 3]>, &'static str>> {
         self.counters.deletion.overdeleted = affected.len();
         let lost = affected.iter().filter(|t| self.is_rdf(t[0], t[1])).count();
         let Some(rdf) = self.rdf.checked_sub(lost) else {
-            return fallback(&mut self.counters, "invalid_counts");
+            return Some(Err("invalid_counts"));
         };
-        let start = Clock::now();
         let mut restored = Vec::new();
+        self.counters.deletion.passes += 1;
         {
-            let mut query = Query::new(program, &self.closure, cancel).hiding(&affected);
+            let mut query = Query::new(program, &self.closure, budget, cancel).hiding(&affected);
             for &t in &affected {
                 match query.supports(t) {
                     Ok(true) => restored.push(t),
                     Ok(false) => (),
-                    Err(reason) => return fallback(&mut self.counters, reason),
+                    Err(reason) => return Some(Err(reason)),
                 }
             }
         }
-        record_query(&mut self.counters, affected.len(), start.elapsed_ns());
-        let mut affected: Vec<_> = affected.into_iter().collect();
+        if cancel.is_some_and(Cancel::check) {
+            return None;
+        }
+        let mut affected: Vec<[u32; 3]> = affected.into_iter().collect();
         affected.sort_unstable();
         self.closure.remove_triples(&affected);
         self.rdf = rdf;
         self.counters.deletion.restored = restored.len();
         self.closure.extend(restored.into_iter().map(|[s, p, o]| (s, p, o)));
-        Some(Some(affected))
+        Some(Ok(affected))
     }
 
+    /// Overdeletes every type of `subject` that is not a base triple or an
+    /// axiom; false when the budget ran out.
     fn enclose_types(
         &self,
         subject: u32,
         axioms: &FxHashSet<[u32; 3]>,
         affected: &mut FxHashSet<[u32; 3]>,
         delta: &mut Vec<[u32; 3]>,
-        limit: usize,
+        budget: &Budget,
     ) -> bool {
         let p = vocab::RDF_TYPE.0;
         let Some(table) = self.closure.table(p) else {
@@ -182,28 +265,18 @@ impl Reasoner {
             let from = part.partition_point(|t| t.0 < subject);
             for &(s, o) in part[from..].iter().take_while(|t| t.0 == subject) {
                 let t = [s, p, o];
-                if !self.base.contains(&t) && !axioms.contains(&t) && affected.insert(t) {
-                    delta.push(t);
-                    if affected.len() > limit {
+                if !budget.spend(1) {
+                    return false;
+                }
+                if !self.base.contains(&t) && !axioms.contains(&t) && !affected.contains(&t) {
+                    if !budget.spend(PER_OVERDELETED) {
                         return false;
                     }
+                    affected.insert(t);
+                    delta.push(t);
                 }
             }
         }
         true
     }
-}
-
-fn fallback(counters: &mut Counters, reason: &'static str) -> Option<Option<Vec<[u32; 3]>>> {
-    counters.deletion.fallback = Some(reason);
-    Some(None)
-}
-
-fn record_query(counters: &mut Counters, delta: usize, ns: u64) {
-    counters.delta.push(delta);
-    counters.round_ns.push(ns);
-    counters.emitted.extend(std::iter::repeat_n(0, counters.families.len()));
-    counters
-        .family_ns
-        .extend(std::iter::repeat_n(0, counters.families.len()));
 }
