@@ -447,8 +447,10 @@ class Reasoner:
     of the last run, even after a change made since.
 
     A run after additions only joins the new triples against the stored
-    closure; a run after a removal starts again from the base; a run with
-    nothing changed takes no rounds.
+    closure; a run after removals repairs the stored closure when the
+    removals are few and no ``owl:sameAs`` class or finding is in it, and
+    otherwise starts again from the base; a run with nothing changed takes
+    no rounds.
     """
 
     __slots__ = ("_native",)
