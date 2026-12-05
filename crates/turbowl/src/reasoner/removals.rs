@@ -15,7 +15,10 @@
 //!   triple (`equality`);
 //! - findings in the closure (`findings`): the repair would have to find
 //!   them again over the whole closure;
-//! - more removals than the work budget allows for (`cost`).
+//! - more removals than the work budget allows for (`cost`). A closure of
+//!   4,097 to 30,719 stored triples has a budget under one removal's
+//!   [`PER_REMOVAL`]: there every removal runs in full (Brick with a
+//!   building model, for one).
 //!
 //! The work budget is a share of the stored closure ([`BUDGET_SHARE`];
 //! [`BUDGET_FLOOR`] steps for a small closure): a step costs about what a stored
@@ -45,7 +48,8 @@ const BUDGET_SHARE: usize = 40;
 /// overdeleted triple, the backward proofs) is about 1,000 to 3,000 steps,
 /// so a share of so small a closure would repair nothing. Such a closure
 /// may spend more on a repair that gives up than on its full run, in
-/// microseconds. A larger closure gets its share alone.
+/// microseconds. A larger closure gets its share alone: from 4,097 to
+/// 30,719 stored triples that is less than one removal's [`PER_REMOVAL`].
 const BUDGET_FLOOR: usize = 4096;
 
 /// The steps a removal is counted at before any work: a batch of more

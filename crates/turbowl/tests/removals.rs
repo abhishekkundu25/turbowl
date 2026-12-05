@@ -558,22 +558,44 @@ fn fresh_of(base: &[Triple]) -> Reasoner {
 }
 
 /// More removals than the repair's budget holds run in full at once,
-/// before any repair work: a batch that large costs a repair more than a
-/// full run.
+/// before any repair work. On a small closure the budget is 4,096 steps
+/// and a removal is counted at 768: five pass the gate, six do not.
 #[test]
 fn a_batch_beyond_the_budget_runs_in_full_at_once() {
+    let base = people(400, 0);
+    for (n, path) in [(5, None), (6, Some("cost"))] {
+        let mut r = fresh_of(&base);
+        r.track_changes(true);
+        let before = closure(&r);
+        let gone: Vec<Triple> = (0..n).map(|i| typed(&format!("x{i}"), "Person")).collect();
+        r.remove(gone.iter().map(Triple::as_ref));
+        r.reason();
+        let d = r.profile().deletion;
+        assert_eq!(d.fallback == Some("cost"), path.is_some(), "{n} removals: {d:?}");
+        if path.is_some() {
+            assert_eq!((d.steps, d.passes), (0, 0), "{n} removals: no work");
+        }
+        let kept: Vec<Triple> = base.iter().filter(|t| !gone.contains(t)).cloned().collect();
+        assert_same(&r, &fresh_of(&kept));
+        let (known, truth) = changes_and_truth(&r, &before);
+        assert_eq!(known, Some(truth), "{n} removals");
+    }
+}
+
+/// A closure of 4,097 to 30,719 stored triples has a budget (a fortieth)
+/// under one removal's 768 steps: every removal runs in full at once, a
+/// removal with no consequence too (stage 1's choice).
+#[test]
+fn a_mid_size_closure_runs_every_removal_in_full() {
     let base = people(200, 4000);
     let mut r = fresh_of(&base);
-    r.track_changes(true);
-    let before = closure(&r);
-    let gone: Vec<Triple> = (0..100).map(|i| typed(&format!("x{i}"), "Person")).collect();
-    r.remove(gone.iter().map(Triple::as_ref));
-    r.reason();
-    assert_eq!(r.profile().deletion.fallback, Some("cost"));
-    let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
-    assert_same(&r, &fresh_of(&kept));
-    let (known, truth) = changes_and_truth(&r, &before);
-    assert_eq!(known, Some(truth));
+    for gone in [typed("x0", "Person"), Triple::new(ex("u0"), ex("q"), ex("v0"))] {
+        r.remove([gone.as_ref()]);
+        r.reason();
+        let d = r.profile().deletion;
+        assert_eq!((d.fallback, d.steps), (Some("cost"), 0), "{gone}: {d:?}");
+        assert!(d.budget < 768, "{d:?}");
+    }
 }
 
 /// A repair that would need more work than its budget (a share of the
@@ -591,4 +613,34 @@ fn a_repair_over_its_budget_gives_up() {
     assert_eq!(r.profile().deletion.fallback, Some("budget"));
     let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
     assert_same(&r, &fresh_of(&kept));
+}
+
+/// An explainer cache kept across a repaired removal (`explainer_with`)
+/// gives the proofs a fresh reasoner gives: the cache built on the closure
+/// before is not reused for the closure after.
+#[test]
+fn an_explainer_cache_across_a_repair_gives_a_fresh_reasoners_proofs() {
+    let rest = "ex:A rdfs:subClassOf ex:B . ex:B rdfs:subClassOf ex:C . ex:D rdfs:subClassOf ex:B .
+                ex:y a ex:A . ex:x a ex:D .";
+    let mut r = loaded(&format!("{rest} ex:x a ex:A ."), Switches::default(), Threads::ONE);
+    let goal = typed("x", "C");
+    let explainer = r.explainer().unwrap();
+    assert!(explainer.explain(goal.as_ref()).is_some());
+    let cache = explainer.into_cache();
+    let gone = typed("x", "A");
+    r.remove([gone.as_ref()]);
+    r.reason();
+    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    let fresh = loaded(rest, Switches::default(), Threads::ONE);
+    let (mine, theirs) = (r.explainer_with(cache).unwrap(), fresh.explainer().unwrap());
+    for t in fresh.inferred() {
+        assert_eq!(mine.explain(t.as_ref()), theirs.explain(t.as_ref()), "the proof of {t}");
+    }
+    let removed = turbowl::Statement {
+        subject: ex("x").into(),
+        predicate: oxrdf::vocab::rdf::TYPE.into_owned().into(),
+        object: ex("A").into(),
+    };
+    let proof = mine.explain(goal.as_ref()).unwrap();
+    assert!(proof.leaves().all(|leaf| *leaf != removed), "{proof}");
 }
