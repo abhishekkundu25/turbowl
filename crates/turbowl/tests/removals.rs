@@ -15,8 +15,20 @@ fn typed(subject: &str, class: &str) -> Triple {
     Triple::new(ex(subject), oxrdf::vocab::rdf::TYPE, ex(class))
 }
 
-fn loaded(text: &str, switches: Switches, threads: Threads) -> Reasoner {
+/// The least budget the tests give a repair (`Reasoner::set_repair_floor`):
+/// their closures are too small for the share a closure gets by default,
+/// under which every removal runs in full.
+const FLOOR: usize = 4096;
+
+/// A reasoner whose repairs get at least [`FLOOR`] steps.
+fn repairing(switches: Switches) -> Reasoner {
     let mut r = Reasoner::with_switches(switches);
+    r.set_repair_floor(FLOOR);
+    r
+}
+
+fn loaded(text: &str, switches: Switches, threads: Threads) -> Reasoner {
+    let mut r = repairing(switches);
     r.set_threads(threads);
     r.load_str(&format!("{PREFIXES}{text}"), Format::Turtle, None).unwrap();
     r.reason();
@@ -193,7 +205,7 @@ fn property_chains_lists_and_schema_retractions_match_full_reasoning() {
                 .for_reader(format!("{PREFIXES}{text}").as_bytes())
                 .collect::<Result<Vec<_>, _>>()
                 .unwrap();
-            let mut r = Reasoner::with_switches(switches);
+            let mut r = repairing(switches);
             r.set_threads(threads);
             r.insert(input.iter().map(Triple::as_ref));
             r.reason();
@@ -222,7 +234,7 @@ fn property_chains_lists_and_schema_retractions_match_full_reasoning() {
 #[test]
 fn a_snapshot_between_a_removal_and_its_run_says_a_full_run_is_due() {
     let input = [typed("x", "A"), typed("y", "A")];
-    let mut r = Reasoner::new();
+    let mut r = repairing(Switches::default());
     r.load_str(&format!("{PREFIXES}ex:A rdfs:subClassOf ex:B ."), Format::Turtle, None)
         .unwrap();
     r.insert(input.iter().map(Triple::as_ref));
@@ -249,7 +261,7 @@ fn a_snapshot_between_a_removal_and_its_run_says_a_full_run_is_due() {
 #[test]
 fn a_set_base_that_only_removes_is_repaired() {
     let input = [typed("x", "A"), typed("y", "A")];
-    let mut r = Reasoner::new();
+    let mut r = repairing(Switches::default());
     r.load_str(&format!("{PREFIXES}ex:A rdfs:subClassOf ex:B ."), Format::Turtle, None)
         .unwrap();
     r.insert(input.iter().map(Triple::as_ref));
@@ -397,7 +409,7 @@ fn a_repair_that_gives_up_late_leaves_the_changes_exact() {
         base.push(Triple::new(ex("x"), ex("p"), ex(&format!("y{j}"))));
         base.push(typed(&format!("z{j}"), "C"));
     }
-    let mut r = Reasoner::new();
+    let mut r = repairing(Switches::default());
     r.insert(base.iter().map(Triple::as_ref));
     r.reason();
     r.track_changes(true);
@@ -478,7 +490,7 @@ fn an_overdeleted_triple_put_back_is_no_change() {
 /// look-alike blank labels.
 #[test]
 fn a_repair_after_a_first_load_reports_its_changes_unknown() {
-    let mut r = Reasoner::new();
+    let mut r = repairing(Switches::default());
     r.track_changes(true);
     let b = oxrdf::BlankNode::new("b_1").unwrap();
     let schema = Triple::new(ex("A"), oxrdf::vocab::rdfs::SUB_CLASS_OF, ex("B"));
@@ -551,7 +563,7 @@ fn people(n: usize, pad: usize) -> Vec<Triple> {
 
 /// The same base reasoned afresh, for the closure and the diagnostics.
 fn fresh_of(base: &[Triple]) -> Reasoner {
-    let mut r = Reasoner::new();
+    let mut r = repairing(Switches::default());
     r.insert(base.iter().map(Triple::as_ref));
     r.reason();
     r
@@ -582,19 +594,25 @@ fn a_batch_beyond_the_budget_runs_in_full_at_once() {
     }
 }
 
-/// A closure of 4,097 to 30,719 stored triples has a budget (a fortieth)
+/// A closure of fewer than 30,720 RDF triples has a budget (a fortieth)
 /// under one removal's 768 steps: every removal runs in full at once, a
-/// removal with no consequence too (stage 1's choice).
+/// removal with no consequence too, as on 0.2.3. A repair's fixed work
+/// would cost more than so small a full run (an editor's document, Brick
+/// with a building model).
 #[test]
-fn a_mid_size_closure_runs_every_removal_in_full() {
-    let base = people(200, 4000);
-    let mut r = fresh_of(&base);
-    for gone in [typed("x0", "Person"), Triple::new(ex("u0"), ex("q"), ex("v0"))] {
-        r.remove([gone.as_ref()]);
+fn a_closure_under_30720_triples_runs_every_removal_in_full() {
+    for (n, pad) in [(10, 0), (400, 0), (200, 4000), (200, 12_000)] {
+        let base = people(n, pad);
+        let mut r = Reasoner::new();
+        r.insert(base.iter().map(Triple::as_ref));
         r.reason();
-        let d = r.deletion_profile();
-        assert_eq!((d.fallback, d.steps), (Some("cost"), 0), "{gone}: {d:?}");
-        assert!(d.budget < 768, "{d:?}");
+        for gone in [typed("x0", "Person"), Triple::new(ex("x0"), ex("knows"), ex("x1"))] {
+            r.remove([gone.as_ref()]);
+            r.reason();
+            let d = r.deletion_profile();
+            assert_eq!((d.fallback, d.steps), (Some("cost"), 0), "{n}, {pad}: {gone}: {d:?}");
+            assert!(d.budget < 768, "{d:?}");
+        }
     }
 }
 

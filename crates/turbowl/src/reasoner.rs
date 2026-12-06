@@ -196,6 +196,9 @@ pub struct Reasoner {
     closure: Store,
     state: State,
     removed: Vec<[u32; 3]>,
+    /// The least budget of a repair after removals, in steps
+    /// ([`Reasoner::set_repair_floor`]); not saved in a snapshot.
+    repair_floor: usize,
     /// The RDF triples of the stored closure once expanded (base and
     /// inferred).
     rdf: usize,
@@ -285,6 +288,7 @@ impl Reasoner {
             closure,
             state: State::Full,
             removed: Vec::new(),
+            repair_floor: 0,
             rdf: 0,
             same_as_itself: Vec::new(),
             same_as_itself_rdf: 0,
@@ -904,6 +908,16 @@ impl Reasoner {
             steps: c.steps.clone(),
             memory: self.memory(),
         }
+    }
+
+    /// The least budget a repair after removals gets, in steps, whatever
+    /// the closure's size (0, the default: the closure's share alone, so
+    /// that a small closure runs every removal in full). For chaos and the
+    /// tests, whose closures are too small for a share to repair anything;
+    /// a repair under it may cost more than the full run it replaces.
+    #[doc(hidden)]
+    pub fn set_repair_floor(&mut self, steps: usize) {
+        self.repair_floor = steps;
     }
 
     /// The repair of the last run after removals: what it did, or why the

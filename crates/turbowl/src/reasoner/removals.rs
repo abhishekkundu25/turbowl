@@ -16,15 +16,15 @@
 //! - findings in the closure (`findings`): the repair would have to find
 //!   them again over the whole closure;
 //! - more removals than the work budget allows for (`cost`). A closure of
-//!   4,097 to 30,719 stored triples has a budget under one removal's
-//!   [`PER_REMOVAL`]: there every removal runs in full (Brick with a
-//!   building model, for one).
+//!   fewer than 30,720 RDF triples has a budget under one removal's
+//!   [`PER_REMOVAL`]: there every removal runs in full, as on 0.2.3 (Brick
+//!   with a building model, an editor's document), since a repair's fixed
+//!   work would cost more than the full run it replaces.
 //!
-//! The work budget is a share of the stored closure ([`BUDGET_SHARE`];
-//! [`BUDGET_FLOOR`] steps for a small closure): a step costs about what a stored
-//! triple costs a full run, so a repair that spends its budget out and
-//! gives up (`budget`) has cost a few percent of the full run that
-//! follows. The
+//! The work budget is a share of the closure ([`BUDGET_SHARE`]): a step
+//! costs about what a stored triple costs a full run, so a repair that
+//! spends its budget out and gives up (`budget`) has cost a few percent of
+//! the full run that follows. The
 //! queries, the backward proofs and each overdeleted triple spend it. A
 //! repair also gives up on a head about `owl:sameAs` (`equality`) and on
 //! a query it cannot run. Nothing changes the store before its last step,
@@ -42,15 +42,6 @@ use crate::rules::query::{Budget, Query};
 /// `docs/verification/2026-12-06-removals.md`), so a repair that spends
 /// its budget out and gives up has cost 1 to 4% of the full run after it.
 const BUDGET_SHARE: usize = 40;
-
-/// The budget of a closure of at most this many stored triples, in steps
-/// (about 0.1 ms): the fixed work of a repair (trying each rule for an
-/// overdeleted triple, the backward proofs) is about 1,000 to 3,000 steps,
-/// so a share of so small a closure would repair nothing. Such a closure
-/// may spend more on a repair that gives up than on its full run, in
-/// microseconds. A larger closure gets its share alone: from 4,097 to
-/// 30,719 stored triples that is less than one removal's [`PER_REMOVAL`].
-const BUDGET_FLOOR: usize = 4096;
 
 /// The steps a removal is counted at before any work: a batch of more
 /// removals than the budget holds at this rate runs in full at once. A
@@ -98,10 +89,7 @@ impl Reasoner {
         // The closure's RDF triples, kept by every run: a count over every
         // table would cost a step per predicate.
         let stored = self.rdf;
-        let budget = Budget::new(match stored <= BUDGET_FLOOR {
-            true => BUDGET_FLOOR,
-            false => stored / BUDGET_SHARE,
-        });
+        let budget = Budget::new((stored / BUDGET_SHARE).max(self.repair_floor));
         self.counters.deletion.removed = self.removed.len();
         self.counters.deletion.budget = budget.left();
         let repaired = self.repair(families, &budget, cancel);

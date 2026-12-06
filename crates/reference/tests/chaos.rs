@@ -97,6 +97,11 @@ const MAX_SIZE: usize = 48;
 /// the largest inputs and a loaded machine.
 const ITERATION_BUDGET: Duration = Duration::from_secs(30);
 
+/// The least budget of a repair after removals
+/// (`Reasoner::set_repair_floor`): the inputs are too small for the share
+/// a closure gets by default, under which every removal runs in full.
+const REPAIR_FLOOR: usize = 4096;
+
 /// Each test runs as this many shards, which the harness runs in parallel.
 const SHARDS: usize = 2;
 
@@ -352,9 +357,11 @@ impl Twins {
         let mut one = Reasoner::with_switches(switches);
         one.set_threads(Threads::ONE);
         one.track_changes(true);
+        one.set_repair_floor(REPAIR_FLOOR);
         let mut all = Reasoner::with_switches(switches);
         all.set_threads(Threads::ALL.every_round());
         all.track_changes(true);
+        all.set_repair_floor(REPAIR_FLOOR);
         Twins { one, all }
     }
 

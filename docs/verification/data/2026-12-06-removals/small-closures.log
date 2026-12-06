@@ -1,0 +1,44 @@
+# Small closures (row 2 of the review): the probe gate.rs, one thread, remove+reason median of 101 or 201 against a fresh full run; main / before (f645bbe, the 4,096-step floor) / after (no floor), alternately twice; [side round load averages].
+ 6:00  up 20 days, 22:11, 2 users, load averages: 5.19 5.58 6.65
+[main r1 5.19 5.58 6.65] types 40 4 0 0 201 | stored 212 | remove+reason 0.009 ms | fresh full 0.008 ms | ratio 1.02 | main
+[before r1 5.19 5.58 6.65] types 40 4 0 0 201 | stored 212 | remove+reason 0.077 ms | fresh full 0.010 ms | ratio 7.50 | None over=5 steps=2224/4096
+[cur r1 5.19 5.58 6.65] types 40 4 0 0 201 | stored 212 | remove+reason 0.025 ms | fresh full 0.025 ms | ratio 1.01 | Some("cost") over=0 steps=0/5
+[main r2 5.34 5.60 6.65] types 40 4 0 0 201 | stored 212 | remove+reason 0.017 ms | fresh full 0.017 ms | ratio 1.02 | main
+[before r2 5.34 5.60 6.65] types 40 4 0 0 201 | stored 212 | remove+reason 0.102 ms | fresh full 0.014 ms | ratio 7.54 | None over=5 steps=2224/4096
+[cur r2 5.34 5.60 6.65] types 40 4 0 0 201 | stored 212 | remove+reason 0.014 ms | fresh full 0.013 ms | ratio 1.02 | Some("cost") over=0 steps=0/5
+[main r1 5.34 5.60 6.65] types 400 4 0 0 201 | stored 2012 | remove+reason 0.070 ms | fresh full 0.074 ms | ratio 0.95 | main
+[before r1 5.34 5.60 6.65] types 400 4 0 0 201 | stored 2012 | remove+reason 0.087 ms | fresh full 0.059 ms | ratio 1.47 | None over=5 steps=2224/4096
+[cur r1 5.34 5.60 6.65] types 400 4 0 0 201 | stored 2012 | remove+reason 0.049 ms | fresh full 0.052 ms | ratio 0.95 | Some("cost") over=0 steps=0/50
+[main r2 5.34 5.60 6.65] types 400 4 0 0 201 | stored 2012 | remove+reason 0.050 ms | fresh full 0.054 ms | ratio 0.93 | main
+[before r2 5.34 5.60 6.65] types 400 4 0 0 201 | stored 2012 | remove+reason 0.081 ms | fresh full 0.053 ms | ratio 1.51 | None over=5 steps=2224/4096
+[cur r2 5.34 5.60 6.65] types 400 4 0 0 201 | stored 2012 | remove+reason 0.050 ms | fresh full 0.052 ms | ratio 0.95 | Some("cost") over=0 steps=0/50
+[main r1 5.34 5.60 6.65] types 800 4 0 0 201 | stored 4012 | remove+reason 0.097 ms | fresh full 0.103 ms | ratio 0.95 | main
+[before r1 5.34 5.60 6.65] types 800 4 0 0 201 | stored 4012 | remove+reason 0.081 ms | fresh full 0.103 ms | ratio 0.79 | None over=5 steps=2224/4096
+[cur r1 5.34 5.60 6.65] types 800 4 0 0 201 | stored 4012 | remove+reason 0.097 ms | fresh full 0.103 ms | ratio 0.94 | Some("cost") over=0 steps=0/100
+[main r2 5.34 5.60 6.65] types 800 4 0 0 201 | stored 4012 | remove+reason 0.097 ms | fresh full 0.102 ms | ratio 0.95 | main
+[before r2 5.34 5.60 6.65] types 800 4 0 0 201 | stored 4012 | remove+reason 0.082 ms | fresh full 0.103 ms | ratio 0.79 | None over=5 steps=2224/4096
+[cur r2 5.34 5.60 6.65] types 800 4 0 0 201 | stored 4012 | remove+reason 0.098 ms | fresh full 0.103 ms | ratio 0.95 | Some("cost") over=0 steps=0/100
+[main r1 5.34 5.60 6.65] chain 30 0 0 101 | stored 438 | remove+reason 0.019 ms | fresh full 0.018 ms | ratio 1.03 | main
+[before r1 5.34 5.60 6.65] chain 30 0 0 101 | stored 438 | remove+reason 0.166 ms | fresh full 0.022 ms | ratio 7.50 | Some("budget") over=0 steps=4086/4096 / Some("budget") over=0 steps=4096/4096
+[cur r1 5.34 5.60 6.65] chain 30 0 0 101 | stored 438 | remove+reason 0.019 ms | fresh full 0.019 ms | ratio 1.03 | Some("cost") over=0 steps=0/10
+[main r2 5.34 5.60 6.65] chain 30 0 0 101 | stored 438 | remove+reason 0.032 ms | fresh full 0.030 ms | ratio 1.08 | main
+[before r2 5.34 5.60 6.65] chain 30 0 0 101 | stored 438 | remove+reason 0.193 ms | fresh full 0.025 ms | ratio 7.80 | Some("budget") over=0 steps=4086/4096 / Some("budget") over=0 steps=4096/4096
+[cur r2 5.34 5.60 6.65] chain 30 0 0 101 | stored 438 | remove+reason 0.028 ms | fresh full 0.027 ms | ratio 1.02 | Some("cost") over=0 steps=0/10
+[main r1 5.34 5.60 6.65] chain 88 0 0 101 | stored 3831 | remove+reason 0.132 ms | fresh full 0.131 ms | ratio 1.01 | main
+[before r1 5.34 5.60 6.65] chain 88 0 0 101 | stored 3831 | remove+reason 0.189 ms | fresh full 0.101 ms | ratio 1.88 | Some("budget") over=0 steps=4083/4096 / Some("budget") over=0 steps=4094/4096 / Some("budget") over=0 steps=4096/4096
+[cur r1 5.34 5.60 6.65] chain 88 0 0 101 | stored 3831 | remove+reason 0.110 ms | fresh full 0.107 ms | ratio 1.03 | Some("cost") over=0 steps=0/95
+[main r2 5.34 5.60 6.65] chain 88 0 0 101 | stored 3831 | remove+reason 0.102 ms | fresh full 0.101 ms | ratio 1.01 | main
+[before r2 5.34 5.60 6.65] chain 88 0 0 101 | stored 3831 | remove+reason 0.191 ms | fresh full 0.102 ms | ratio 1.87 | Some("budget") over=0 steps=4083/4096 / Some("budget") over=0 steps=4094/4096 / Some("budget") over=0 steps=4096/4096
+[cur r2 5.34 5.60 6.65] chain 88 0 0 101 | stored 3831 | remove+reason 0.102 ms | fresh full 0.101 ms | ratio 1.01 | Some("cost") over=0 steps=0/95
+[main r1 5.34 5.60 6.65] svf 10 20 5 201 | stored 281 | remove+reason 0.010 ms | fresh full 0.011 ms | ratio 0.90 | main
+[before r1 5.34 5.60 6.65] svf 10 20 5 201 | stored 281 | remove+reason 0.099 ms | fresh full 0.014 ms | ratio 7.10 | None over=6 steps=2519/4096
+[cur r1 5.34 5.60 6.65] svf 10 20 5 201 | stored 281 | remove+reason 0.013 ms | fresh full 0.014 ms | ratio 0.91 | Some("cost") over=0 steps=0/7
+[main r2 5.34 5.60 6.65] svf 10 20 5 201 | stored 281 | remove+reason 0.016 ms | fresh full 0.017 ms | ratio 0.90 | main
+[before r2 5.34 5.60 6.65] svf 10 20 5 201 | stored 281 | remove+reason 0.116 ms | fresh full 0.016 ms | ratio 7.13 | None over=6 steps=2519/4096
+[cur r2 5.34 5.60 6.65] svf 10 20 5 201 | stored 281 | remove+reason 0.014 ms | fresh full 0.016 ms | ratio 0.90 | Some("cost") over=0 steps=0/7
+[main r1 5.34 5.60 6.65] svf 20 100 5 201 | stored 2081 | remove+reason 0.026 ms | fresh full 0.052 ms | ratio 0.50 | main
+[before r1 5.34 5.60 6.65] svf 20 100 5 201 | stored 2081 | remove+reason 0.090 ms | fresh full 0.038 ms | ratio 2.40 | None over=6 steps=2519/4096
+[cur r1 5.34 5.60 6.65] svf 20 100 5 201 | stored 2081 | remove+reason 0.017 ms | fresh full 0.033 ms | ratio 0.50 | Some("cost") over=0 steps=0/52
+[main r2 5.34 5.60 6.65] svf 20 100 5 201 | stored 2081 | remove+reason 0.018 ms | fresh full 0.037 ms | ratio 0.50 | main
+[before r2 5.34 5.60 6.65] svf 20 100 5 201 | stored 2081 | remove+reason 0.081 ms | fresh full 0.034 ms | ratio 2.40 | None over=6 steps=2519/4096
+[cur r2 5.34 5.60 6.65] svf 20 100 5 201 | stored 2081 | remove+reason 0.018 ms | fresh full 0.036 ms | ratio 0.49 | Some("cost") over=0 steps=0/52

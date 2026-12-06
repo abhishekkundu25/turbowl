@@ -67,6 +67,8 @@ fn run(c: &Case, alternate: bool, canon: bool) {
     let base = parse(&text);
     let removed = parse(c.removed);
     let mut r = Reasoner::with_switches(c.switches);
+    // These closures are too small for a repair's default budget.
+    r.set_repair_floor(4096);
     r.insert(base.iter().map(Triple::as_ref));
     r.reason();
     r.track_changes(true);

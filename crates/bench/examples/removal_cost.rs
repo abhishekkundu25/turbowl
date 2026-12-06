@@ -126,6 +126,8 @@ fn main() {
             ),
         ];
         let mut r = fresh(small.iter(), false);
+        // So small a closure runs its removals in full by default.
+        r.set_repair_floor(4096);
         r.reason();
         r.remove([small[1].as_ref()]);
         let start = Instant::now();
