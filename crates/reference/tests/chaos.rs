@@ -100,7 +100,8 @@ const ITERATION_BUDGET: Duration = Duration::from_secs(30);
 /// The least budget of a repair after removals
 /// (`Reasoner::set_repair_floor`): the inputs are too small for the share
 /// a closure gets by default, under which every removal runs in full.
-const REPAIR_FLOOR: usize = 4096;
+/// 4,096 steps after the 512 of the fixed work.
+const REPAIR_FLOOR: usize = 4608;
 
 /// Each test runs as this many shards, which the harness runs in parallel.
 const SHARDS: usize = 2;

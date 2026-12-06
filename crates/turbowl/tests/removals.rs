@@ -17,8 +17,9 @@ fn typed(subject: &str, class: &str) -> Triple {
 
 /// The least budget the tests give a repair (`Reasoner::set_repair_floor`):
 /// their closures are too small for the share a closure gets by default,
-/// under which every removal runs in full.
-const FLOOR: usize = 4096;
+/// under which every removal runs in full. 4,096 steps for the work, after
+/// the 512 the fixed work is counted at.
+const FLOOR: usize = 4608;
 
 /// A reasoner whose repairs get at least [`FLOOR`] steps.
 fn repairing(switches: Switches) -> Reasoner {
@@ -570,8 +571,9 @@ fn fresh_of(base: &[Triple]) -> Reasoner {
 }
 
 /// More removals than the repair's budget holds run in full at once,
-/// before any repair work. On a small closure the budget is 4,096 steps
-/// and a removal is counted at 768: five pass the gate, six do not.
+/// before any repair work. Under the tests' floor the budget is 4,608
+/// steps, 512 for the fixed work, and a removal is counted at 768: five
+/// pass the gate, six do not.
 #[test]
 fn a_batch_beyond_the_budget_runs_in_full_at_once() {
     let base = people(400, 0);
@@ -594,14 +596,17 @@ fn a_batch_beyond_the_budget_runs_in_full_at_once() {
     }
 }
 
-/// A closure of fewer than 30,720 RDF triples has a budget (a fortieth)
-/// under one removal's 768 steps: every removal runs in full at once, a
-/// removal with no consequence too, as on 0.2.3. A repair's fixed work
-/// would cost more than so small a full run (an editor's document, Brick
-/// with a building model).
+/// A closure whose budget (a fortieth of its RDF triples, or of four times
+/// its inferred ones when that is fewer) does not hold the repair's fixed
+/// work and one removal (512 + 768 steps) runs every removal in full at
+/// once, a removal with no consequence too, as on 0.2.3: the repair would
+/// cost about what so small or so inert a full run costs (an editor's
+/// document, Brick with a building model, a store of mostly base triples).
 #[test]
-fn a_closure_under_30720_triples_runs_every_removal_in_full() {
-    for (n, pad) in [(10, 0), (400, 0), (200, 4000), (200, 12_000)] {
+fn a_closure_whose_budget_holds_no_removal_runs_every_removal_in_full() {
+    // (people, unrelated base triples): from 30 stored to about 49,000
+    // stored with 35,000 inferred, and 67,000 stored with 5,000 inferred.
+    for (n, pad) in [(10, 0), (400, 0), (200, 4000), (7000, 0), (1000, 60_000)] {
         let base = people(n, pad);
         let mut r = Reasoner::new();
         r.insert(base.iter().map(Triple::as_ref));
@@ -611,9 +616,27 @@ fn a_closure_under_30720_triples_runs_every_removal_in_full() {
             r.reason();
             let d = r.deletion_profile();
             assert_eq!((d.fallback, d.steps), (Some("cost"), 0), "{n}, {pad}: {gone}: {d:?}");
-            assert!(d.budget < 768, "{d:?}");
+            assert!(d.budget < 512 + 768, "{d:?}");
         }
     }
+}
+
+/// Above it, on the default path, a removal with no consequence is
+/// repaired, and the budget's first 512 steps go to the fixed work.
+#[test]
+fn a_closure_whose_budget_holds_a_removal_repairs_it() {
+    let base = people(9000, 0);
+    let mut r = Reasoner::new();
+    r.insert(base.iter().map(Triple::as_ref));
+    r.reason();
+    let gone = Triple::new(ex("x0"), ex("knows"), ex("x1"));
+    r.remove([gone.as_ref()]);
+    r.reason();
+    let d = r.deletion_profile();
+    assert_eq!(d.fallback, None, "{d:?}");
+    assert!(d.budget >= 512 + 768 && d.steps > 512, "{d:?}");
+    let kept: Vec<Triple> = base.iter().filter(|t| **t != gone).cloned().collect();
+    assert_same(&r, &fresh_of(&kept));
 }
 
 /// A repair that would need more work than its budget (a share of the
@@ -621,7 +644,8 @@ fn a_closure_under_30720_triples_runs_every_removal_in_full() {
 /// store changes, and the full run takes over.
 #[test]
 fn a_repair_over_its_budget_gives_up() {
-    // A small closure: the budget is the floor, 4,096 steps.
+    // A small closure: the budget is the tests' floor, 4,096 steps after
+    // the fixed work.
     let base = people(400, 0);
     let mut r = fresh_of(&base);
     // Each person loses six types; the budget holds fewer.

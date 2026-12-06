@@ -1553,16 +1553,18 @@ mod reasoner {
     #[test]
     fn scaling_reasoner_undo_of_an_addition() {
         let _lock = lock();
-        // 48 instances of a class of their own per unit of size, so that
-        // the repair's budget (a fortieth of the stored closure) holds its
-        // fixed work (about 2,000 steps) at the smallest size, and so that
-        // the store's type table, which the removal rewrites, grows too.
+        // 48 instances of a class of their own (under another, so that
+        // each infers a type) per unit of size, so that the repair's budget
+        // (a fortieth of the closure, which infers more than a quarter of
+        // it) holds its work (about 2,000 steps) at the smallest size, and
+        // so that the store's type table, which the removal rewrites, grows
+        // too.
         let make = |n: usize| {
             let mut text = brick_like(n);
             text.push_str(
                 "ex:kind0 rdfs:subClassOf ex:kind . ex:kind1 rdfs:subClassOf ex:kind .\n\
                  ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
-                 ex:kind rdfs:subClassOf ex:thing .\n",
+                 ex:kind rdfs:subClassOf ex:thing . ex:Pad rdfs:subClassOf ex:Padded .\n",
             );
             for i in 0..48 * n {
                 let _ = writeln!(text, "ex:pad{i} a ex:Pad .");
@@ -1607,8 +1609,9 @@ mod reasoner {
     #[test]
     fn scaling_reasoner_repair_beside_unrelated_predicates() {
         let _lock = lock();
-        // 200,000 instances of a class of their own, so that the budget (a
-        // fortieth of the stored closure) holds the repair at every size.
+        // 200,000 instances of a class of their own (under another), so
+        // that the budget (a fortieth of the closure) holds the repair at
+        // every size.
         let make = |n: usize| {
             let mut text = String::with_capacity(32 * (200_000 + n));
             text.push_str(
@@ -1616,7 +1619,7 @@ mod reasoner {
                  @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
                  ex:kind0 rdfs:subClassOf ex:kind . ex:kind1 rdfs:subClassOf ex:kind .\n\
                  ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
-                 ex:kind rdfs:subClassOf ex:thing .\n",
+                 ex:kind rdfs:subClassOf ex:thing . ex:Pad rdfs:subClassOf ex:Padded .\n",
             );
             for i in 0..200_000 {
                 let _ = writeln!(text, "ex:pad{i} a ex:Pad .");

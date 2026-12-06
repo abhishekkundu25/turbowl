@@ -15,16 +15,18 @@
 //!   triple (`equality`);
 //! - findings in the closure (`findings`): the repair would have to find
 //!   them again over the whole closure;
-//! - more removals than the work budget allows for (`cost`). A closure of
-//!   fewer than 30,720 RDF triples has a budget under one removal's
-//!   [`PER_REMOVAL`]: there every removal runs in full, as on 0.2.3 (Brick
-//!   with a building model, an editor's document), since a repair's fixed
-//!   work would cost more than the full run it replaces.
+//! - a budget that does not hold the repair's fixed work ([`FIXED`]) and
+//!   [`PER_REMOVAL`] steps for each removal (`cost`). A closure of fewer
+//!   than 51,200 RDF triples (fewer than four times its inferred triples
+//!   in steps, see [`BUDGET_SHARE`]) has none for even one removal: there
+//!   every removal runs in full, as on 0.2.3 (Brick with a building model,
+//!   an editor's document), since the repair would cost about what the
+//!   full run it replaces costs.
 //!
-//! The work budget is a share of the closure ([`BUDGET_SHARE`]): a step
-//! costs about what a stored triple costs a full run, so a repair that
-//! spends its budget out and gives up (`budget`) has cost a few percent of
-//! the full run that follows. The
+//! The work budget is a share of the closure's work ([`BUDGET_SHARE`]): a
+//! step costs about what an inferred triple costs a full run, so a repair
+//! that spends its budget out and gives up (`budget`) has cost a few
+//! percent of the full run that follows. The fixed work, the
 //! queries, the backward proofs and each overdeleted triple spend it. A
 //! repair also gives up on a head about `owl:sameAs` (`equality`) and on
 //! a query it cannot run. Nothing changes the store before its last step,
@@ -36,12 +38,21 @@ use crate::rules::backward::Backward;
 use crate::rules::program::{Compiled, program};
 use crate::rules::query::{Budget, Query};
 
-/// The share of the stored closure a repair may spend, in steps: one step
-/// per this many stored triples. On the LUBM subsets a step costs 0.4 to
-/// 1.4 times what a stored triple costs a full run (indicative,
-/// `docs/verification/2026-12-06-removals.md`), so a repair that spends
-/// its budget out and gives up has cost 1 to 4% of the full run after it.
+/// The share of the closure's work a repair may spend, in steps: one step
+/// per this many RDF triples of the closure, or of four times its inferred
+/// triples when that is fewer. A base triple costs a full run little (it is
+/// sorted into its table: about 3 ns, against 28 to 330 ns for an inferred
+/// one; indicative, `docs/verification/2026-12-06-removals.md`), so a
+/// closure that is mostly base triples is cheap to reason over and gets a
+/// budget by what it infers. A step costs 30 to 70 ns, so a repair that
+/// spends its budget out and gives up has cost a few percent of the full
+/// run after it.
 const BUDGET_SHARE: usize = 40;
+
+/// The steps a repair's fixed work (the rule program compiled for the
+/// dictionary, the axioms collected, the queries set up: 10 to 20 µs) is
+/// counted at, spent before any other.
+const FIXED: usize = 512;
 
 /// The steps a removal is counted at before any work: a batch of more
 /// removals than the budget holds at this rate runs in full at once. A
@@ -89,7 +100,9 @@ impl Reasoner {
         // The closure's RDF triples, kept by every run: a count over every
         // table would cost a step per predicate.
         let stored = self.rdf;
-        let budget = Budget::new((stored / BUDGET_SHARE).max(self.repair_floor));
+        let inferred = stored.saturating_sub(self.base.len());
+        let work = stored.min(inferred.saturating_mul(4));
+        let budget = Budget::new((work / BUDGET_SHARE).max(self.repair_floor));
         self.counters.deletion.removed = self.removed.len();
         self.counters.deletion.budget = budget.left();
         let repaired = self.repair(families, &budget, cancel);
@@ -123,9 +136,10 @@ impl Reasoner {
         if !self.findings.is_empty() {
             return Some(Err("findings"));
         }
-        if self.removed.len().saturating_mul(PER_REMOVAL) > budget.left() {
+        if FIXED.saturating_add(self.removed.len().saturating_mul(PER_REMOVAL)) > budget.left() {
             return Some(Err("cost"));
         }
+        budget.spend(FIXED);
         let axioms: FxHashSet<[u32; 3]> = families
             .iter()
             .flat_map(|f| f.facts)
