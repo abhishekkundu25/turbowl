@@ -463,8 +463,23 @@ fn a_removal_kept_by_another_proof_changes_nothing() {
     r.reason();
     assert_eq!(r.deletion_profile().fallback, None, "repaired");
     assert_eq!(r.deletion_profile().overdeleted, 0, "kept by the backward proof");
+    assert_eq!(r.deletion_profile().passes, 0, "no query for nothing overdeleted");
     let changes = r.last_changes().expect("known");
     assert!(changes.is_empty(), "{changes:?}");
+}
+
+/// A run after a large batch of removals gives back the room the batch
+/// held while it was pending.
+#[test]
+fn a_run_after_removals_keeps_no_room_for_them() {
+    let base = people(2000, 0);
+    let mut r = fresh_of(&base);
+    let other = r.profile().memory.other;
+    let gone: Vec<Triple> = base.iter().filter(|t| t.predicate == ex("knows")).cloned().collect();
+    r.remove(gone.iter().map(Triple::as_ref));
+    assert!(r.profile().memory.other > other, "pending removals are held");
+    r.reason();
+    assert_eq!(r.profile().memory.other, other, "none after the run");
 }
 
 /// A triple that survives through a proof the backward check does not

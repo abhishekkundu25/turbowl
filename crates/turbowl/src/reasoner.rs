@@ -465,7 +465,7 @@ impl Reasoner {
         if switches != self.switches {
             self.switches = switches;
             self.state = State::Full;
-            self.removed.clear();
+            self.removed = Vec::new();
         }
     }
 
@@ -623,7 +623,7 @@ impl Reasoner {
         self.changes = None;
         self.relabeled = false;
         self.state = State::Full;
-        self.removed.clear();
+        self.removed = Vec::new();
     }
 
     /// The closure: base and inferred triples. Generalized triples (a
@@ -1021,7 +1021,7 @@ impl Reasoner {
     /// A base triple was removed: the next run starts from the base.
     fn restart(&mut self) {
         self.state = State::Full;
-        self.removed.clear();
+        self.removed = Vec::new();
         #[cfg(feature = "io")]
         self.loaded.clear();
     }
@@ -1043,7 +1043,7 @@ impl Reasoner {
             return None;
         }
         let full = full || (self.state == State::Removed && repaired.is_none());
-        self.removed.clear();
+        self.removed = Vec::new();
         let mut start = full.then(equality::canon);
         if full {
             self.findings.clear();

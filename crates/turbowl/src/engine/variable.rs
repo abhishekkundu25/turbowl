@@ -231,6 +231,7 @@ impl<T: Ord + Copy> Variable<T> {
             }
             let mut kept = std::mem::take(batch).into_vec();
             retain_absent(&mut kept, gone);
+            fit(&mut kept);
             *batch = Relation::from_sorted(kept);
             touched = true;
         }

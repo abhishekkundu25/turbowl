@@ -246,6 +246,13 @@ impl Reasoner {
         budget: &Budget,
         cancel: Option<&Cancel>,
     ) -> Outcome<Vec<[u32; 3]>> {
+        if affected.is_empty() {
+            // The backward proofs kept every removal: nothing to query.
+            return match cancel.is_some_and(Cancel::check) {
+                true => None,
+                false => Some(Ok(Vec::new())),
+            };
+        }
         self.counters.deletion.overdeleted = affected.len();
         let lost = affected.iter().filter(|t| self.is_rdf(t[0], t[1])).count();
         let Some(rdf) = self.rdf.checked_sub(lost) else {
