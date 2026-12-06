@@ -45,7 +45,7 @@ timeout 120 cargo test --release --locked -p turbowl-cli
   (`-- scaling_<name> --test-threads=1`) before believing it.
 - A chaos failure prints the env vars to replay it. Fix it with a unit test
   on the reduced input.
-- 100,000 chaos iterations: each of the four shard tests alone (`--exact`)
+- 100,000 chaos iterations: each of the six shard tests alone (`--exact`)
   with `CHAOS_ITERS=100000`, about 1.5 to 2 hours each.
 - The slow oracle tier: `ORACLE_SLOW=1`, one test at a time (`--exact`).
 - `--workspace` needs Python 3.10 or later on PATH.
