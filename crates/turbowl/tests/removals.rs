@@ -59,7 +59,7 @@ fn a_small_deletion_starts_from_the_affected_facts() {
     assert!(!closure(&r).contains(&typed("x", "B").to_string()));
     assert_eq!(summary.base + summary.inferred, r.triples().count());
     let profile = r.profile();
-    let d = &profile.deletion;
+    let d = r.deletion_profile();
     assert_eq!(
         (d.fallback, d.removed, d.overdeleted, d.restored),
         (None, 1, 2, 0),
@@ -201,7 +201,7 @@ fn property_chains_lists_and_schema_retractions_match_full_reasoning() {
             r.reason();
             if text.contains("owl:propertyChainAxiom") {
                 assert_eq!(
-                    r.profile().deletion.fallback,
+                    r.deletion_profile().fallback,
                     None,
                     "a short acyclic chain uses maintenance"
                 );
@@ -237,9 +237,9 @@ fn a_snapshot_between_a_removal_and_its_run_says_a_full_run_is_due() {
     restored.write_snapshot(&mut again).unwrap();
     assert_eq!(again, bytes, "saving the loaded reasoner gives the same bytes");
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, None, "the saved reasoner repairs");
+    assert_eq!(r.deletion_profile().fallback, None, "the saved reasoner repairs");
     restored.reason();
-    assert_eq!(restored.profile().deletion.removed, 0, "the loaded one runs in full");
+    assert_eq!(restored.deletion_profile().removed, 0, "the loaded one runs in full");
     assert!(restored.profile().rounds[0].delta > 2, "from the base and the facts");
     assert_eq!(closure(&r), closure(&restored));
     assert!(!closure(&restored).contains(&typed("x", "B").to_string()));
@@ -258,7 +258,7 @@ fn a_set_base_that_only_removes_is_repaired() {
     let schema: Vec<Triple> = kept.iter().filter(|t| t.subject == ex("A").into()).cloned().collect();
     assert!(r.set_base(schema.iter().chain([&input[1]]).map(Triple::as_ref)));
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert_eq!(r.deletion_profile().fallback, None, "repaired");
     assert!(!closure(&r).contains(&typed("x", "B").to_string()));
     assert!(closure(&r).contains(&typed("y", "B").to_string()));
     assert_eq!(r.reason().rounds, 0);
@@ -327,7 +327,7 @@ fn a_removal_beside_an_equality_class_runs_in_full() {
     let gone = typed("x", "A");
     r.remove([gone.as_ref()]);
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, Some("equality"));
+    assert_eq!(r.deletion_profile().fallback, Some("equality"));
     assert_same(&r, &loaded(rest, Switches::default(), Threads::ONE));
 }
 
@@ -341,7 +341,7 @@ fn a_removal_beside_a_finding_runs_in_full() {
     let gone = typed("x", "C");
     r.remove([gone.as_ref()]);
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, Some("findings"));
+    assert_eq!(r.deletion_profile().fallback, Some("findings"));
     let fresh = loaded(rest, Switches::default(), Threads::ONE);
     assert_same(&r, &fresh);
     assert_eq!(r.diagnostics(), fresh.diagnostics());
@@ -404,7 +404,7 @@ fn a_repair_that_gives_up_late_leaves_the_changes_exact() {
     let before = closure(&r);
     r.remove([base[0].as_ref()]);
     r.reason();
-    let d = r.profile().deletion;
+    let d = r.deletion_profile();
     assert!(
         d.fallback == Some("budget") && d.overdeleted > 0,
         "gives up in the survivor pass: {d:?}"
@@ -433,8 +433,8 @@ fn a_repaired_removal_reports_its_removals() {
     let gone = typed("x", "A");
     r.remove([gone.as_ref()]);
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, None, "repaired");
-    assert!(r.profile().deletion.overdeleted >= 2);
+    assert_eq!(r.deletion_profile().fallback, None, "repaired");
+    assert!(r.deletion_profile().overdeleted >= 2);
     let (known, truth) = changes_and_truth(&r, &before);
     assert_eq!(truth, (BTreeSet::new(), set(&[gone, typed("x", "B")])));
     assert_eq!(known, Some(truth));
@@ -448,8 +448,8 @@ fn a_removal_kept_by_another_proof_changes_nothing() {
     let gone = typed("x", "B");
     r.remove([gone.as_ref()]);
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, None, "repaired");
-    assert_eq!(r.profile().deletion.overdeleted, 0, "kept by the backward proof");
+    assert_eq!(r.deletion_profile().fallback, None, "repaired");
+    assert_eq!(r.deletion_profile().overdeleted, 0, "kept by the backward proof");
     let changes = r.last_changes().expect("known");
     assert!(changes.is_empty(), "{changes:?}");
 }
@@ -465,7 +465,7 @@ fn an_overdeleted_triple_put_back_is_no_change() {
     let gone = typed("x", "C");
     r.remove([gone.as_ref()]);
     r.reason();
-    let d = r.profile().deletion;
+    let d = r.deletion_profile();
     assert_eq!(d.fallback, None, "repaired");
     assert!(d.overdeleted > 0 && d.restored > 0, "{d:?}");
     let (known, truth) = changes_and_truth(&r, &before);
@@ -489,7 +489,7 @@ fn a_repair_after_a_first_load_reports_its_changes_unknown() {
     r.remove([gone.as_ref()]);
     r.load_str("", Format::Turtle, None).unwrap();
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert_eq!(r.deletion_profile().fallback, None, "repaired");
     assert!(r.last_changes().is_none());
 }
 
@@ -520,7 +520,7 @@ fn a_full_run_beside_an_equality_class_knows_its_changes() {
     let gone = typed("x", "A");
     r.remove([gone.as_ref()]);
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, Some("equality"));
+    assert_eq!(r.deletion_profile().fallback, Some("equality"));
     let (known, truth) = changes_and_truth(&r, &before);
     assert_eq!(truth, (BTreeSet::new(), set(&[gone, typed("x", "B")])));
     assert_eq!(known, Some(truth));
@@ -570,7 +570,7 @@ fn a_batch_beyond_the_budget_runs_in_full_at_once() {
         let gone: Vec<Triple> = (0..n).map(|i| typed(&format!("x{i}"), "Person")).collect();
         r.remove(gone.iter().map(Triple::as_ref));
         r.reason();
-        let d = r.profile().deletion;
+        let d = r.deletion_profile();
         assert_eq!(d.fallback == Some("cost"), path.is_some(), "{n} removals: {d:?}");
         if path.is_some() {
             assert_eq!((d.steps, d.passes), (0, 0), "{n} removals: no work");
@@ -592,7 +592,7 @@ fn a_mid_size_closure_runs_every_removal_in_full() {
     for gone in [typed("x0", "Person"), Triple::new(ex("u0"), ex("q"), ex("v0"))] {
         r.remove([gone.as_ref()]);
         r.reason();
-        let d = r.profile().deletion;
+        let d = r.deletion_profile();
         assert_eq!((d.fallback, d.steps), (Some("cost"), 0), "{gone}: {d:?}");
         assert!(d.budget < 768, "{d:?}");
     }
@@ -610,7 +610,7 @@ fn a_repair_over_its_budget_gives_up() {
     let gone: Vec<Triple> = (0..5).map(|i| typed(&format!("x{i}"), "Person")).collect();
     r.remove(gone.iter().map(Triple::as_ref));
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, Some("budget"));
+    assert_eq!(r.deletion_profile().fallback, Some("budget"));
     let kept: Vec<Triple> = base.into_iter().filter(|t| !gone.contains(t)).collect();
     assert_same(&r, &fresh_of(&kept));
 }
@@ -630,7 +630,7 @@ fn an_explainer_cache_across_a_repair_gives_a_fresh_reasoners_proofs() {
     let gone = typed("x", "A");
     r.remove([gone.as_ref()]);
     r.reason();
-    assert_eq!(r.profile().deletion.fallback, None, "repaired");
+    assert_eq!(r.deletion_profile().fallback, None, "repaired");
     let fresh = loaded(rest, Switches::default(), Threads::ONE);
     let (mine, theirs) = (r.explainer_with(cache).unwrap(), fresh.explainer().unwrap());
     for t in fresh.inferred() {
@@ -643,4 +643,29 @@ fn an_explainer_cache_across_a_repair_gives_a_fresh_reasoners_proofs() {
     };
     let proof = mine.explain(goal.as_ref()).unwrap();
     assert!(proof.leaves().all(|leaf| *leaf != removed), "{proof}");
+}
+
+/// `Profile` keeps the fields of 0.2.3, so that an embedder's exhaustive
+/// pattern or struct literal still compiles; the repair's counts are read
+/// with `Reasoner::deletion_profile`.
+#[test]
+fn the_profile_keeps_the_fields_of_0_2_3() {
+    let r = loaded(
+        "ex:A rdfs:subClassOf ex:B . ex:x a ex:A .",
+        Switches::default(),
+        Threads::ONE,
+    );
+    let profile::Profile {
+        families,
+        rounds,
+        steps,
+        memory,
+    } = r.profile();
+    let again = profile::Profile {
+        families,
+        rounds,
+        steps,
+        memory,
+    };
+    assert_eq!(again.families, r.profile().families);
 }

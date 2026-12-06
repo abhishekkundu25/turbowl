@@ -34,9 +34,6 @@ use std::mem::size_of;
 /// rounds and steps of every attempt, in order.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Profile {
-    /// The repair of the last run after removals, when one was due: what
-    /// it did, or why the run was a full one instead.
-    pub deletion: Deletion,
     /// The rule families that ran (those the switches leave on), in table
     /// order: the order of [`Round::emitted`] and [`Round::family_ns`].
     pub families: Vec<&'static str>,
@@ -51,11 +48,22 @@ pub struct Profile {
     pub memory: Memory,
 }
 
-/// The repair of a run after removals (`reasoner/removals.rs`): it
+/// The repair of a run after removals (`reasoner/removals.rs`), read with
+/// [`Reasoner::deletion_profile`](crate::Reasoner::deletion_profile): it
 /// overdeletes what the removed triples may have supported, puts back
 /// what a rule still derives, and the run's forward rounds derive the
-/// rest. All zero (and no fallback) for a run that followed no removal.
+/// rest.
+///
+/// Set by a run whose removals came after a run that kept the closure
+/// (only removals since, by [`Reasoner::remove`](crate::Reasoner::remove)
+/// or a `set_base` that only removes): what the repair did, or why the run
+/// was a full one instead. All zero, with no fallback, for any other run:
+/// one after no removal, and one that was a full run before the repair
+/// could be asked (the first run, after `clear`, after a change of
+/// switches, after loading a snapshot, or after removals and additions
+/// before one run).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Deletion {
     /// The base triples removed since the run before.
     pub removed: usize,

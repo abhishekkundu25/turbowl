@@ -285,9 +285,10 @@
 //!
 //! Everything else (term ids, the dictionary, relations, the engine, the
 //! rule families) is internal: see `CONTEXT.md` for the words.
-//! [`profile::Deletion`] (in [`profile::Profile`]) is public for the bench's
-//! removal-cost example (`crates/bench/examples/removal_cost.rs`): what a
-//! repair after removals did, or why the run was a full one.
+//! [`Reasoner::deletion_profile`] ([`profile::Deletion`]) is public for the
+//! bench's removal-cost example (`crates/bench/examples/removal_cost.rs`):
+//! what a repair after removals did, or why the run was a full one.
+//! [`profile::Profile`] keeps the fields of 0.2.3.
 
 mod cancel;
 mod changes;

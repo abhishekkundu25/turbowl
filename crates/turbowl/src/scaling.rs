@@ -1577,7 +1577,7 @@ mod reasoner {
             let closure = e.r.triples().count();
             for _ in 0..4 {
                 undo_one(&mut e);
-                let d = e.r.profile().deletion;
+                let d = e.r.deletion_profile().clone();
                 assert_eq!(d.fallback, None, "n = {n}: repaired");
                 assert_eq!(e.r.triples().count(), closure, "n = {n}: the closure before the trial");
                 work.push((e.added, d.overdeleted, d.steps));

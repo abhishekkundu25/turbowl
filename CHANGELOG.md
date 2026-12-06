@@ -31,10 +31,14 @@
 
 ### Added
 
-- **`Profile::deletion`** (`profile::Deletion`): for a run after
-  removals, what the repair did (overdeleted, put back, its budget and
-  the steps spent) or why the run was a full one. For the bench's
-  removal-cost example.
+- **`Reasoner::deletion_profile`** (`profile::Deletion`, marked
+  `#[non_exhaustive]`): for a run whose removals came after a run, what
+  the repair did (overdeleted, put back, its budget and the steps spent)
+  or why the run was a full one. All zero for a run that was a full one
+  before the repair could be asked: removals and additions before one
+  run, the first run, after a change of switches or a snapshot loaded.
+  For the bench's removal-cost example. `Profile` keeps the fields of
+  0.2.3.
 
 Snapshots stay at format 2: a reasoner saved between a removal and its
 run is saved as one whose full run is due.

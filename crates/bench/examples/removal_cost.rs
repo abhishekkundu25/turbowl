@@ -83,8 +83,7 @@ fn ms(start: Instant) -> f64 {
 
 /// The path a run took: repaired, or why it ran in full, and its rounds.
 fn path(r: &Reasoner) -> String {
-    let p = r.profile();
-    format!("{:?} rounds {}", p.deletion, p.rounds.len())
+    format!("{:?} rounds {}", r.deletion_profile(), r.profile().rounds.len())
 }
 
 fn main() {

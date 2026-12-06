@@ -899,12 +899,18 @@ impl Reasoner {
             })
             .collect();
         Profile {
-            deletion: self.counters.deletion.clone(),
             families: c.families.clone(),
             rounds,
             steps: c.steps.clone(),
             memory: self.memory(),
         }
+    }
+
+    /// The repair of the last run after removals: what it did, or why the
+    /// run was a full one ([`profile::Deletion`] says when it is set). For
+    /// the bench's removal-cost example and the tests.
+    pub fn deletion_profile(&self) -> &profile::Deletion {
+        &self.counters.deletion
     }
 
     /// The bytes the reasoner holds, by part ([`Memory`]).

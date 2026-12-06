@@ -906,7 +906,7 @@ thread_local! {
 
 /// Counts the path the last run of `r` took, for the shard's summary.
 fn count_path(r: &Reasoner) {
-    let deletion = r.profile().deletion;
+    let deletion = r.deletion_profile();
     if deletion.removed > 0 {
         let path = deletion.fallback.unwrap_or("repaired");
         PATHS.with(|p| *p.borrow_mut().entry(path).or_default() += 1);
@@ -918,7 +918,7 @@ fn count_path(r: &Reasoner) {
 /// difference removed. A repaired run (no fallback in the profile) knows
 /// its changes.
 fn removal_changes(r: &Reasoner, before: &HashSet<Triple>, after: &HashSet<Triple>) -> Result<(), String> {
-    let deletion = r.profile().deletion;
+    let deletion = r.deletion_profile();
     let Some(c) = r.last_changes() else {
         if deletion.removed > 0 && deletion.fallback.is_none() {
             return Err(format!("a repaired run does not know its changes: {deletion:?}"));

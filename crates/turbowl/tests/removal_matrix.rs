@@ -74,9 +74,9 @@ fn run(c: &Case, alternate: bool, canon: bool) {
     r.remove(removed.iter().map(Triple::as_ref));
     r.reason();
 
-    let path = r.profile().deletion.fallback;
+    let path = r.deletion_profile().fallback;
     let want = if canon { Some("equality") } else { c.path };
-    assert_eq!(path, want, "{label}: the path ({:?})", r.profile().deletion);
+    assert_eq!(path, want, "{label}: the path ({:?})", r.deletion_profile());
 
     let kept: Vec<Triple> = base.into_iter().filter(|t| !removed.contains(t)).collect();
     let mut fresh = Reasoner::with_switches(c.switches);
