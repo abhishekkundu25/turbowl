@@ -1,5 +1,5 @@
 # Checks on the branch's final code (pr9/stage1 after the review fixes), one at a time.
-start  6:29  up 20 days, 22:40, 2 users, load averages: 3.68 4.85 5.22
+start  7:13  up 20 days, 23:24, 2 users, load averages: 5.30 5.25 5.81
 == cargo build --release --locked
 build exit 0
 == cargo fmt --check
@@ -10,95 +10,94 @@ clippy exit 0
 wasm exit 0
 
 # Each test binary run alone under timeout 120 and a 2 GB resident-memory watchdog (polled every 0.1 s), from its crate directory.
-== turbowl lib  (load averages: 5.28 4.95 5.21)
-test result: ok. 373 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 28.64s
-WATCHDOG: peak rss 1009088KB
+== turbowl lib  (load averages: 5.59 5.27 5.77)
+test result: ok. 373 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 27.68s
+WATCHDOG: peak rss 1015152KB
 exit 0
-== turbowl caller_blanks  (load averages: 5.13 4.94 5.19)
+== turbowl caller_blanks  (load averages: 6.08 5.46 5.81)
 test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 32KB
 exit 0
-== turbowl cancel  (load averages: 5.42 5.01 5.21)
-test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.98s
-WATCHDOG: peak rss 379856KB
+== turbowl cancel  (load averages: 5.67 5.38 5.79)
+test result: ok. 12 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.59s
+WATCHDOG: peak rss 307712KB
 exit 0
-== turbowl changes  (load averages: 5.37 5.02 5.22)
+== turbowl changes  (load averages: 5.40 5.34 5.76)
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 32KB
 exit 0
-== turbowl rdf12  (load averages: 5.37 5.02 5.22)
+== turbowl rdf12  (load averages: 5.21 5.30 5.75)
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 32KB
 exit 0
-== turbowl reasoner  (load averages: 5.08 4.97 5.19)
+== turbowl reasoner  (load averages: 4.56 5.16 5.69)
 test result: ok. 9 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 32KB
 exit 0
-== turbowl removals  (load averages: 5.22 5.01 5.20)
-test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.91s
-WATCHDOG: peak rss 140864KB
+== turbowl removals  (load averages: 4.56 5.16 5.69)
+test result: ok. 28 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.05s
+WATCHDOG: peak rss 544656KB
 exit 0
-== turbowl removal_matrix  (load averages: 5.16 5.00 5.20)
-test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.03s
-WATCHDOG: peak rss 6144KB
+== turbowl removal_matrix  (load averages: 4.17 5.05 5.65)
+test result: ok. 5 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.02s
+WATCHDOG: peak rss 32KB
 exit 0
 == turbowl doc tests (timeout 120 cargo test --doc; the watchdog watches cargo)
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.01s
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 40880KB
+== turbowl-oracle lib  (load averages: 4.68 5.11 5.66)
+test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.55s
+WATCHDOG: peak rss 8352KB
 exit 0
-== turbowl-oracle lib  (load averages: 4.28 4.81 5.12)
-test result: ok. 37 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.67s
-WATCHDOG: peak rss 8240KB
+== turbowl-oracle data_brick  (load averages: 4.95 5.15 5.66)
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.30s
+WATCHDOG: peak rss 125456KB
 exit 0
-== turbowl-oracle data_brick  (load averages: 4.33 4.80 5.11)
-test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 14.80s
-WATCHDOG: peak rss 120912KB
-exit 0
-== turbowl-oracle data_buildings  (load averages: 3.78 4.62 5.04)
+== turbowl-oracle data_buildings  (load averages: 4.83 5.11 5.63)
 test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 32KB
 exit 0
-== turbowl-oracle explain  (load averages: 3.35 4.50 4.99)
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.87s
-WATCHDOG: peak rss 8000KB
+== turbowl-oracle explain  (load averages: 4.41 5.00 5.58)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.71s
+WATCHDOG: peak rss 7872KB
 exit 0
-== turbowl-oracle minimal  (load averages: 3.90 4.56 5.00)
-test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 51.51s
-WATCHDOG: peak rss 27152KB
+== turbowl-oracle minimal  (load averages: 5.76 5.27 5.67)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.41s
+WATCHDOG: peak rss 30832KB
 exit 0
-== turbowl-oracle programs  (load averages: 7.39 5.42 5.29)
-test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
-WATCHDOG: peak rss 4944KB
+== turbowl-oracle programs  (load averages: 7.79 5.97 5.90)
+test result: ok. 7 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.12s
+WATCHDOG: peak rss 4736KB
 exit 0
-== turbowl-oracle reference  (load averages: 6.78 5.35 5.27)
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 61.03s
-WATCHDOG: peak rss 91680KB
+== turbowl-oracle reference  (load averages: 7.67 6.00 5.92)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 79.61s
+WATCHDOG: peak rss 94576KB
 exit 0
-== turbowl-oracle snapshot  (load averages: 4.43 5.01 5.15)
-test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
-WATCHDOG: peak rss 69632KB
+== turbowl-oracle snapshot  (load averages: 8.85 6.99 6.31)
+test result: ok. 3 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.31s
+WATCHDOG: peak rss 72752KB
 exit 0
-== turbowl-oracle w3c  (load averages: 4.14 4.92 5.12)
-test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 26.58s
-WATCHDOG: peak rss 8912KB
+== turbowl-oracle w3c  (load averages: 8.93 7.10 6.37)
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 22.72s
+WATCHDOG: peak rss 8688KB
 exit 0
-== turbowl-cli cli  (load averages: 5.12 5.10 5.17)
-test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.13s
-WATCHDOG: peak rss 5920KB
+== turbowl-cli cli  (load averages: 6.98 6.81 6.29)
+test result: ok. 35 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.10s
+WATCHDOG: peak rss 8480KB
 exit 0
-== turbowl-reference lib  (load averages: 5.12 5.11 5.17)
-test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 52.97s
-WATCHDOG: peak rss 357056KB
+== turbowl-reference lib  (load averages: 6.09 6.62 6.23)
+test result: ok. 24 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 61.07s
+WATCHDOG: peak rss 371088KB
 exit 0
-== turbowl-reference rdf12  (load averages: 8.08 6.13 5.56)
+== turbowl-reference rdf12  (load averages: 10.45 7.85 6.72)
 test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 WATCHDOG: peak rss 32KB
 exit 0
-== turbowl-reference reference  (load averages: 7.37 6.05 5.54)
-test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 20.58s
-WATCHDOG: peak rss 298624KB
+== turbowl-reference reference  (load averages: 10.93 8.03 6.80)
+test result: ok. 25 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 25.31s
+WATCHDOG: peak rss 313008KB
 exit 0
-== turbowl-reference chaos  (load averages: 6.10 5.91 5.51)
+== turbowl-reference chaos  (load averages: 9.25 8.00 6.84)
 test shards_cover_every_iteration_once ... ok
 full shard 0: 198 compared ({"complete": 69, "default": 73, "random": 56}), 2766 proofs checked, 105 runs cancelled; not compared: 2 too large for the reference
 removal shard 1: runs after removals by path: {"budget": 150, "configuration": 129, "equality": 155, "findings": 14, "mixed": 182, "repaired": 99}
@@ -108,13 +107,12 @@ incremental shard 0: 199 compared ({"complete": 60, "default": 59, "random": 80}
 full shard 1: 199 compared ({"complete": 65, "default": 69, "random": 65}), 2788 proofs checked, 104 runs cancelled; not compared: 1 too large for the reference
 removal shard 0: runs after removals by path: {"budget": 114, "configuration": 150, "equality": 161, "findings": 18, "mixed": 165, "repaired": 114}
 removal shard 0: 99 compared ({"complete": 13, "default": 20, "random": 66}), 946 proofs checked, 62 runs cancelled; not compared: 1 too large for the reference
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 46.02s
-WATCHDOG: peak rss 1378928KB
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 39.50s
+WATCHDOG: peak rss 1514064KB
 exit 0
-== the literal command: timeout 120 cargo test --release --locked -p turbowl-reference --test chaos (load averages: 6.64 6.16 5.63)
-test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 55.29s
-exit 0 in 55 s
-== python: uv sync, then timeout 120 uv run pytest -q
-(Under a watchdog that starts it as a background job without job control, SIGINT is ignored and the two Ctrl+C tests hang until the timeout, on main as on the branch: the harness, not the code. With job control on, `set -m`:)
-815 passed, 6 warnings in 3.88s
-WATCHDOG: peak rss 27296KB (uv's process; the watchdog does not see its child)
+== the literal command: timeout 120 cargo test --release --locked -p turbowl-reference --test chaos (load averages: 8.22 7.91 6.86)
+test result: ok. 10 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 38.96s
+exit 0 in 39 s
+== python: uv sync, then timeout 120 uv run pytest -q, under a watchdog with job control (set -m): without it a background job ignores SIGINT and the two Ctrl+C tests hang, on main as here
+815 passed, 6 warnings in 20.03s
+WATCHDOG: peak rss 27344KB
