@@ -12,17 +12,22 @@
   are those of a full run. The full run is taken at once, as before,
   with the switches `trivial` or `literal-values`, beside any
   `owl:sameAs` class, with findings in the closure, after a removal and
-  an addition before one run, or when the batch is larger than the
-  repair's budget allows; a repair that spends its budget (a share of
-  the stored closure) gives up before it changes anything, and the full
-  run follows, at most 2.6% (LUBM-10) to 3.7% (LUBM-1) later than
-  without the repair. On LUBM-10, removing one base triple took 0.05 to
-  1.1 ms in 14 of 15 samples instead of a 72 ms full run, and undoing a
-  trial (an insert, a run, then the same triple removed) took 1 to 1.4 ms
-  for two of three trial shapes; the third, batches of 8 or more, and
-  every removal on a closure of 4,097 to 30,719 stored triples (Brick with
-  a building model) still run in full (indicative,
-  `docs/verification/2026-12-06-removals.md`).
+  an addition before one run, or when the repair's budget cannot hold
+  its fixed work and the batch. The budget is a fortieth of the
+  closure's RDF triples, or of four times its inferred triples when that
+  is fewer; a closure where that count is under 51,200 (an editor's
+  document, Brick with a building model, a store of mostly base triples)
+  runs every removal in full at once, as on 0.2.3. A repair that spends its
+  budget gives up before it changes anything, and the full run follows:
+  at most 5% later than without the repair on LUBM-1, LUBM-10, transitive
+  chains and class hierarchies of 70,000 to 340,000 stored triples, and
+  up to 12% on a chain beside tens of thousands of base triples that no
+  rule reads (one thread, indicative,
+  `docs/verification/2026-12-06-removals.md`). On LUBM-10, removing one
+  base triple took 0.14 to 0.17 ms instead of a 73 ms full run, and
+  undoing a trial (an insert, a run, then the same triple removed) took
+  0.9 to 1.4 ms for two of three trial shapes; the third and batches of
+  8 or more still run in full.
 - **The changes of a repaired run are known.** `Reasoner::last_changes`
   after a repair gives the triples that left the closure and adds none;
   a removed assertion that stays entailed is no change.

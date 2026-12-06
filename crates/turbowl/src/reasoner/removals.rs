@@ -45,8 +45,11 @@ use crate::rules::query::{Budget, Query};
 /// one; indicative, `docs/verification/2026-12-06-removals.md`), so a
 /// closure that is mostly base triples is cheap to reason over and gets a
 /// budget by what it infers. A step costs 30 to 70 ns, so a repair that
-/// spends its budget out and gives up has cost a few percent of the full
-/// run after it.
+/// spends its budget out and gives up has cost at most 5% of the full run
+/// after it on LUBM, chains and class hierarchies, and up to 12% on a
+/// chain beside tens of thousands of base triples no rule reads, whose
+/// inferred triples cost little (measured, indicative). The budget counts
+/// steps, not time, so it cannot bound that share on every input.
 const BUDGET_SHARE: usize = 40;
 
 /// The steps a repair's fixed work (the rule program compiled for the

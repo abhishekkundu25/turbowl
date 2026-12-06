@@ -1,0 +1,134 @@
+start  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+brick-small1 main 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+brick-small1 before 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+brick-small1 after 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+lubm-1 main 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+lubm-1 before 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+lubm-1 after 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.81 5.01 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.75 5.00 5.31
+lubm-10 main 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.75 5.00 5.31
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.75 5.00 5.31
+lubm-10 before 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.75 5.00 5.31
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.25 5.10 5.34
+lubm-10 after 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.25 5.10 5.34
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.15 5.08 5.33
+incremental-add main 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.15 5.08 5.33
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.15 5.08 5.33
+incremental-add before 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.15 5.08 5.33
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.15 5.08 5.33
+incremental-add after 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.15 5.08 5.33
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.98 5.04 5.32
+incremental-remove main 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.98 5.04 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.98 5.04 5.32
+incremental-remove before 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.98 5.04 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 4.98 5.04 5.32
+incremental-remove after 1 before:  6:26  up 20 days, 22:37, 2 users, load averages: 4.98 5.04 5.32
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+brick-small1 main 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+brick-small1 before 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+brick-small1 after 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+lubm-1 main 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+lubm-1 before 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+lubm-1 after 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+lubm-10 main 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.38 5.13 5.35
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.19 5.09 5.33
+lubm-10 before 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.19 5.09 5.33
+exit 0 after:  6:26  up 20 days, 22:37, 2 users, load averages: 5.17 5.09 5.33
+lubm-10 after 2 before:  6:26  up 20 days, 22:37, 2 users, load averages: 5.17 5.09 5.33
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+incremental-add main 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+incremental-add before 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+incremental-add after 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+incremental-remove main 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+incremental-remove before 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.24 5.10 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+incremental-remove after 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+brick-small1 main 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+brick-small1 before 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+brick-small1 after 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+lubm-1 main 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+lubm-1 before 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.30 5.12 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.43 5.15 5.35
+lubm-1 after 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.43 5.15 5.35
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.43 5.15 5.35
+lubm-10 main 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.43 5.15 5.35
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.56 5.18 5.36
+lubm-10 before 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.56 5.18 5.36
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.56 5.18 5.36
+lubm-10 after 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.56 5.18 5.36
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.35 5.14 5.34
+incremental-add main 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.35 5.14 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.35 5.14 5.34
+incremental-add before 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.35 5.14 5.34
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+incremental-add after 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+incremental-remove main 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+incremental-remove before 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+incremental-remove after 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 5.57 5.19 5.36
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain main 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain before 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain after 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain main 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain before 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain after 2 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain main 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain before 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+explain after 3 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+kg10 main 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 9.52 6.02 5.65
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 8.58 5.93 5.62
+lubm1 main 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 8.58 5.93 5.62
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 8.58 5.93 5.62
+kg10 before 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 8.58 5.93 5.62
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 7.58 5.80 5.58
+lubm1 before 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 7.58 5.80 5.58
+exit 0 after:  6:27  up 20 days, 22:38, 2 users, load averages: 7.58 5.80 5.58
+kg10 after 1 before:  6:27  up 20 days, 22:38, 2 users, load averages: 7.58 5.80 5.58
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 7.19 5.78 5.57
+lubm1 after 1 before:  6:28  up 20 days, 22:39, 2 users, load averages: 7.19 5.78 5.57
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 7.19 5.78 5.57
+kg10 after 2 before:  6:28  up 20 days, 22:39, 2 users, load averages: 7.19 5.78 5.57
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 6.77 5.71 5.55
+lubm1 after 2 before:  6:28  up 20 days, 22:39, 2 users, load averages: 6.77 5.71 5.55
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 6.31 5.63 5.53
+kg10 before 2 before:  6:28  up 20 days, 22:39, 2 users, load averages: 6.31 5.63 5.53
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 5.88 5.56 5.50
+lubm1 before 2 before:  6:28  up 20 days, 22:39, 2 users, load averages: 5.88 5.56 5.50
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 5.88 5.56 5.50
+kg10 main 2 before:  6:28  up 20 days, 22:39, 2 users, load averages: 5.88 5.56 5.50
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 5.13 5.41 5.45
+lubm1 main 2 before:  6:28  up 20 days, 22:39, 2 users, load averages: 5.13 5.41 5.45
+exit 0 after:  6:28  up 20 days, 22:39, 2 users, load averages: 5.13 5.41 5.45
+done  6:28  up 20 days, 22:39, 2 users, load averages: 5.13 5.41 5.45
