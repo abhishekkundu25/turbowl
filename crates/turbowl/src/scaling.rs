@@ -1598,6 +1598,68 @@ mod reasoner {
         );
     }
 
+    /// The undo of a trial (as above) beside `n` unrelated predicates: a
+    /// lookup with its predicate bound reads that predicate's table alone,
+    /// and one with none bound spends a step per table it visits, so the
+    /// repair's time (`Deletion::ns`, before the forward run) does not grow
+    /// with the predicates. The runs themselves do (an incremental run
+    /// visits every table), as on 0.2.3, so they are not what is timed.
+    #[test]
+    fn scaling_reasoner_repair_beside_unrelated_predicates() {
+        let _lock = lock();
+        // 200,000 instances of a class of their own, so that the budget (a
+        // fortieth of the stored closure) holds the repair at every size.
+        let make = |n: usize| {
+            let mut text = String::with_capacity(32 * (200_000 + n));
+            text.push_str(
+                "@prefix ex: <http://example.org/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 ex:kind0 rdfs:subClassOf ex:kind . ex:kind1 rdfs:subClassOf ex:kind .\n\
+                 ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
+                 ex:kind rdfs:subClassOf ex:thing .\n",
+            );
+            for i in 0..200_000 {
+                let _ = writeln!(text, "ex:pad{i} a ex:Pad .");
+            }
+            for i in 0..n {
+                let _ = writeln!(text, "ex:s ex:f{i} ex:o .");
+            }
+            let mut r = loaded(&text);
+            r.reason();
+            Edited { r, n, added: 0 }
+        };
+        for n in sizes(256) {
+            let mut e = make(n);
+            undo_one(&mut e);
+            assert_eq!(e.r.deletion_profile().fallback, None, "n = {n}: repaired");
+        }
+        // The mean repair time of 16 undos, in seconds.
+        let mut states: Vec<(usize, Edited)> = Vec::new();
+        let repair = move |n: usize| {
+            let i = match states.iter().position(|e| e.0 == n) {
+                Some(i) => i,
+                None => {
+                    states.push((n, make(n)));
+                    states.len() - 1
+                }
+            };
+            let e = &mut states[i].1;
+            let ns: u64 = (0..16)
+                .map(|_| {
+                    black_box(undo_one(e));
+                    e.r.deletion_profile().ns
+                })
+                .sum();
+            ns as f64 / 16.0 / 1e9
+        };
+        check(
+            "scaling_reasoner_repair_beside_unrelated_predicates",
+            Growth::Constant,
+            &sizes(256),
+            repair,
+        );
+    }
+
     /// One `owl:sameAs` clique of `n` aliases, as the bench's `sameas-clique`
     /// draws it: a chain `a0 owl:sameAs a1`, ..., and 10 triples on each
     /// alias with objects of its own.

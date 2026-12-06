@@ -157,9 +157,14 @@ impl Search<'_> {
             .filter(|(i, _)| done & (1 << i) == 0)
             .filter_map(|(i, body)| match body {
                 Body::NotEqual(a, b) => {
-                    (value(*a, &bindings).is_some() && value(*b, &bindings).is_some()).then_some((i, 4))
+                    (value(*a, &bindings).is_some() && value(*b, &bindings).is_some()).then_some((i, 8))
                 }
-                Body::Atom(a) => Some((i, a.args.iter().filter(|&&a| value(a, &bindings).is_some()).count())),
+                Body::Atom(a) => Some((
+                    i,
+                    // Ties go to the atom whose predicate is bound: one table, not all.
+                    2 * a.args.iter().filter(|&&a| value(a, &bindings).is_some()).count()
+                        + usize::from(value(a.args[1], &bindings).is_some()),
+                )),
             })
             .max_by_key(|&(_, score)| score)
             .map(|(i, _)| i);
@@ -196,9 +201,13 @@ impl Search<'_> {
             };
         }
         let mut out = Vec::new();
-        for (p, table) in self.store.tables() {
-            if pattern[1].is_some_and(|want| want != p) {
-                continue;
+        let store = self.store;
+        let one = pattern[1].and_then(|p| store.table(p).map(|t| (p, t)));
+        let all = pattern[1].is_none().then(|| store.tables()).into_iter().flatten();
+        for (p, table) in one.into_iter().chain(all) {
+            // With no predicate bound, a step for each table visited.
+            if pattern[1].is_none() && !self.spend() {
+                return out;
             }
             let reversed = pattern[0].is_none() && pattern[2].is_some() && table.by_object().is_some();
             let relation = if reversed {

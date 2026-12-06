@@ -9,9 +9,11 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::Cell;
 
 /// The work a repair may still do, in steps, shared by its queries and its
-/// backward proofs: a step is a rule tried, a join, a stored tuple read, or
-/// an entry of an object index built. Spent out, the repair gives up and the
-/// full run is due.
+/// backward proofs: a step is a rule tried, a join, a stored tuple read, a
+/// table visited by a lookup with no predicate bound, or an entry of an
+/// object index built. A lookup with its predicate bound reads that
+/// predicate's table alone, so a step costs the same beside any number of
+/// predicates. Spent out, the repair gives up and the full run is due.
 #[derive(Debug)]
 pub(crate) struct Budget {
     left: Cell<usize>,
@@ -75,6 +77,9 @@ pub(crate) struct Query<'a> {
     covered: FxHashSet<(u32, u32)>,
     /// Stored triples the queries do not see (see [`Query::hiding`]).
     hidden: Option<&'a FxHashSet<[u32; 3]>>,
+    /// The store's triples, counted (over every table) the first time an
+    /// atom with no predicate bound is weighed, its estimate.
+    stored: Option<usize>,
 }
 
 impl<'a> Query<'a> {
@@ -115,6 +120,7 @@ impl<'a> Query<'a> {
             exits: Vec::new(),
             covered: FxHashSet::default(),
             hidden: None,
+            stored: None,
         }
     }
 
@@ -325,9 +331,14 @@ impl<'a> Query<'a> {
             self.object_index(p);
         }
         let mut out = Vec::new();
-        for (p, table) in self.store.tables() {
-            if pattern[1].is_some_and(|want| want != p) {
-                continue;
+        // A bound predicate's table is looked up; with none bound, every
+        // table is visited, a step each, empty or not.
+        let store = self.store;
+        let one = pattern[1].and_then(|p| store.table(p).map(|t| (p, t)));
+        let all = pattern[1].is_none().then(|| store.tables()).into_iter().flatten();
+        for (p, table) in one.into_iter().chain(all) {
+            if pattern[1].is_none() {
+                self.spend()?;
             }
             if pattern[0].is_none()
                 && let Some(o) = pattern[2]
@@ -384,7 +395,8 @@ impl<'a> Query<'a> {
 
     fn estimate(&mut self, pattern: &[Option<u32>]) -> usize {
         let Some(p) = pattern[1] else {
-            return self.store.len();
+            let store = self.store;
+            return *self.stored.get_or_insert_with(|| store.len());
         };
         let Some(table) = self.store.table(p) else {
             return 0;

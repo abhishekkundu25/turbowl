@@ -95,7 +95,9 @@ impl Reasoner {
         let start = Clock::now();
         self.removed.sort_unstable();
         self.removed.dedup();
-        let stored = self.closure.len();
+        // The closure's RDF triples, kept by every run: a count over every
+        // table would cost a step per predicate.
+        let stored = self.rdf;
         let budget = Budget::new(match stored <= BUDGET_FLOOR {
             true => BUDGET_FLOOR,
             false => stored / BUDGET_SHARE,
