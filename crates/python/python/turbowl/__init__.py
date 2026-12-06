@@ -448,9 +448,9 @@ class Reasoner:
 
     A run after additions only joins the new triples against the stored
     closure; a run after removals repairs the stored closure when the
-    removals are few and no ``owl:sameAs`` class or finding is in it, and
-    otherwise starts again from the base; a run with nothing changed takes
-    no rounds.
+    removals are few, the closure is large enough to gain by it, and no
+    ``owl:sameAs`` class or finding is in it, and otherwise starts again
+    from the base; a run with nothing changed takes no rounds.
     """
 
     __slots__ = ("_native",)
@@ -558,7 +558,8 @@ class Reasoner:
         :meth:`insert`.
 
         Triples that are not base triples are ignored. After a removal the
-        next run starts again from the base.
+        next run repairs the stored closure, or starts again from the base
+        when the repair does not pay (see :class:`Reasoner`).
 
         Raises:
             TypeError: An item is not a triple of rdflib terms.
@@ -569,10 +570,11 @@ class Reasoner:
     def set_base(self, triples: Triples) -> bool:
         """Makes the base exactly these triples (a ``Graph`` or an iterable).
 
-        Returns ``True`` when a base triple was removed, so the next run
-        starts again from the base. A base that only grew runs
-        incrementally; an unchanged base costs nothing (the next run takes
-        no rounds), so setting the same graph again is free.
+        Returns ``True`` when a base triple was removed. A base that only
+        lost triples is then repaired as after :meth:`remove`; one that also
+        gained triples starts again from the base. A base that only grew
+        runs incrementally; an unchanged base costs nothing (the next run
+        takes no rounds), so setting the same graph again is free.
 
         Raises:
             TypeError: An item is not a triple of rdflib terms.
