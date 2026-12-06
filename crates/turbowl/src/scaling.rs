@@ -1528,6 +1528,141 @@ mod reasoner {
         e.r.reason().rounds
     }
 
+    /// The undo of a trial: a new instance's type added and reasoned, then
+    /// removed and reasoned. The removal is repaired, and the repair's work
+    /// is the same at every size: the steps of its budget and the triples
+    /// it overdeletes are counted exactly, and the pair of runs is timed.
+    ///
+    /// The type is of a small hierarchy of its own, which no property's
+    /// domain or range names. A type under `ex:Equipment` (the range of
+    /// `ex:feeds`) is not constant yet: the survivor query of prp-rng asks
+    /// what feeds the instance, and builds an object index over the whole
+    /// `ex:feeds` table to answer (`rules/query.rs`, `Query::object_index`).
+    fn undo_one(e: &mut Edited) -> usize {
+        let k = e.added;
+        e.added += 1;
+        let subject = NamedNode::new_unchecked(format!("{EX}trial{k}"));
+        let class = NamedNode::new_unchecked(format!("{EX}kind{}", k % 4));
+        let trial = Triple::new(subject, oxrdf::vocab::rdf::TYPE, class);
+        e.r.insert([trial.as_ref()]);
+        let added = e.r.reason().rounds;
+        e.r.remove([trial.as_ref()]);
+        added + e.r.reason().rounds
+    }
+
+    #[test]
+    fn scaling_reasoner_undo_of_an_addition() {
+        let _lock = lock();
+        // 48 instances of a class of their own (under another, so that
+        // each infers a type) per unit of size, so that the repair's budget
+        // (a fortieth of the closure, which infers more than a quarter of
+        // it) holds its work (about 2,000 steps) at the smallest size, and
+        // so that the store's type table, which the removal rewrites, grows
+        // too.
+        let make = |n: usize| {
+            let mut text = brick_like(n);
+            text.push_str(
+                "ex:kind0 rdfs:subClassOf ex:kind . ex:kind1 rdfs:subClassOf ex:kind .\n\
+                 ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
+                 ex:kind rdfs:subClassOf ex:thing . ex:Pad rdfs:subClassOf ex:Padded .\n",
+            );
+            for i in 0..48 * n {
+                let _ = writeln!(text, "ex:pad{i} a ex:Pad .");
+            }
+            let mut r = loaded(&text);
+            r.reason();
+            Edited { r, n, added: 0 }
+        };
+        let mut work = Vec::new();
+        for n in sizes(2_048) {
+            let mut e = make(n);
+            let closure = e.r.triples().count();
+            for _ in 0..4 {
+                undo_one(&mut e);
+                let d = e.r.deletion_profile().clone();
+                assert_eq!(d.fallback, None, "n = {n}: repaired");
+                assert_eq!(e.r.triples().count(), closure, "n = {n}: the closure before the trial");
+                work.push((e.added, d.overdeleted, d.steps));
+            }
+        }
+        for w in work.chunks(4).collect::<Vec<_>>().windows(2) {
+            assert_eq!(
+                w[0].iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(),
+                w[1].iter().map(|x| (x.1, x.2)).collect::<Vec<_>>(),
+                "the repair's work (overdeleted, steps) by size: {work:?}"
+            );
+        }
+        check(
+            "scaling_reasoner_undo_of_an_addition",
+            Growth::Constant,
+            &sizes(2_048),
+            per_call(make, undo_one),
+        );
+    }
+
+    /// The undo of a trial (as above) beside `n` unrelated predicates: a
+    /// lookup with its predicate bound reads that predicate's table alone,
+    /// and one with none bound spends a step per table it visits, so the
+    /// repair's time (`Deletion::ns`, before the forward run) does not grow
+    /// with the predicates. The runs themselves do (an incremental run
+    /// visits every table), as on 0.2.3, so they are not what is timed.
+    #[test]
+    fn scaling_reasoner_repair_beside_unrelated_predicates() {
+        let _lock = lock();
+        // 200,000 instances of a class of their own (under another), so
+        // that the budget (a fortieth of the closure) holds the repair at
+        // every size.
+        let make = |n: usize| {
+            let mut text = String::with_capacity(32 * (200_000 + n));
+            text.push_str(
+                "@prefix ex: <http://example.org/> .\n\
+                 @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .\n\
+                 ex:kind0 rdfs:subClassOf ex:kind . ex:kind1 rdfs:subClassOf ex:kind .\n\
+                 ex:kind2 rdfs:subClassOf ex:kind1 . ex:kind3 rdfs:subClassOf ex:kind2 .\n\
+                 ex:kind rdfs:subClassOf ex:thing . ex:Pad rdfs:subClassOf ex:Padded .\n",
+            );
+            for i in 0..200_000 {
+                let _ = writeln!(text, "ex:pad{i} a ex:Pad .");
+            }
+            for i in 0..n {
+                let _ = writeln!(text, "ex:s ex:f{i} ex:o .");
+            }
+            let mut r = loaded(&text);
+            r.reason();
+            Edited { r, n, added: 0 }
+        };
+        for n in sizes(256) {
+            let mut e = make(n);
+            undo_one(&mut e);
+            assert_eq!(e.r.deletion_profile().fallback, None, "n = {n}: repaired");
+        }
+        // The mean repair time of 16 undos, in seconds.
+        let mut states: Vec<(usize, Edited)> = Vec::new();
+        let repair = move |n: usize| {
+            let i = match states.iter().position(|e| e.0 == n) {
+                Some(i) => i,
+                None => {
+                    states.push((n, make(n)));
+                    states.len() - 1
+                }
+            };
+            let e = &mut states[i].1;
+            let ns: u64 = (0..16)
+                .map(|_| {
+                    black_box(undo_one(e));
+                    e.r.deletion_profile().ns
+                })
+                .sum();
+            ns as f64 / 16.0 / 1e9
+        };
+        check(
+            "scaling_reasoner_repair_beside_unrelated_predicates",
+            Growth::Constant,
+            &sizes(256),
+            repair,
+        );
+    }
+
     /// One `owl:sameAs` clique of `n` aliases, as the bench's `sameas-clique`
     /// draws it: a chain `a0 owl:sameAs a1`, ..., and 10 triples on each
     /// alias with objects of its own.

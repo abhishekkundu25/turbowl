@@ -1,0 +1,18 @@
+turbowl-bench --explain --only brick-small1,lubm-1 (1, 2) and --only lubm-1 (3 to 6); main and branch alternated
+scenario closure triples median_ms p99_ms max_ms cold_ms diags d_median d_p99 d_max cache_MB missing
+main 1: brick-small1       26381 1000     0.007     0.148     0.279     0.705 0         -         -         -       5.0 0
+main 1: lubm-1             184086 1000     0.004     0.070     0.138     0.094 0         -         -         -       3.5 0
+branch 1: brick-small1       26381 1000     0.006     0.139     0.267     0.290 0         -         -         -       5.0 0
+branch 1: lubm-1             184086 1000     0.007     0.126     0.220     0.157 0         -         -         -       3.5 0
+main 2: brick-small1       26381 1000     0.010     0.224     0.704     0.355 0         -         -         -       5.0 0
+main 2: lubm-1             184086 1000     0.004     0.070     0.170     0.091 0         -         -         -       3.5 0
+branch 2: brick-small1       26381 1000     0.008     0.186     0.417     0.253 0         -         -         -       5.0 0
+branch 2: lubm-1             184086 1000     0.005     0.103     0.310     0.115 0         -         -         -       3.5 0
+main 3: lubm-1             184086 1000     0.004     0.082     0.224     0.798 0         -         -         -       3.5 0
+branch 3: lubm-1             184086 1000     0.004     0.079     0.151     0.614 0         -         -         -       3.5 0
+main 4: lubm-1             184086 1000     0.004     0.076     0.147     0.314 0         -         -         -       3.5 0
+branch 4: lubm-1             184086 1000     0.004     0.073     0.168     0.298 0         -         -         -       3.5 0
+main 5: lubm-1             184086 1000     0.004     0.074     0.148     0.286 0         -         -         -       3.5 0
+branch 5: lubm-1             184086 1000     0.004     0.079     0.141     0.288 0         -         -         -       3.5 0
+main 6: lubm-1             184086 1000     0.004     0.072     0.142     0.298 0         -         -         -       3.5 0
+branch 6: lubm-1             184086 1000     0.004     0.078     0.150     0.280 0         -         -         -       3.5 0

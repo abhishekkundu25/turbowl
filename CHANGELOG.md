@@ -1,5 +1,55 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **A removal repairs the closure instead of reasoning again.** After
+  `Reasoner::remove`, or a `set_base` that only removes, the next run
+  overdeletes what the removed triples may have supported, puts back
+  what a rule still derives from what is left, and lets the forward
+  rounds derive the rest. The closure, the diagnostics and the proofs
+  are those of a full run. The full run is taken at once, as before,
+  with the switches `trivial` or `literal-values`, beside any
+  `owl:sameAs` class, with findings in the closure, after a removal and
+  an addition before one run, or when the repair's budget cannot hold
+  its fixed work and the batch. The budget is a fortieth of the
+  closure's RDF triples, or of four times its inferred triples when that
+  is fewer but no fewer than an eighth of its RDF triples; a closure where
+  that count is under 51,200 (an editor's document, Brick with a building
+  model, a store of fewer than 409,600 mostly base triples) runs every
+  removal in full at once, as on 0.2.3. A repair that spends its
+  budget gives up before it changes anything, and the full run follows:
+  about 5% later at most than without the repair on LUBM-1, LUBM-10,
+  transitive chains, class hierarchies and stores of mostly base triples
+  of 70,000 to 960,000 stored triples, and up to 12% on a chain beside
+  tens of thousands of base triples that no rule reads (one thread, indicative,
+  `docs/verification/2026-12-06-removals.md`). On LUBM-10, removing one
+  base triple took 0.14 to 0.17 ms instead of a 73 ms full run, and
+  undoing a trial (an insert, a run, then the same triple removed) took
+  0.9 to 1.4 ms for two of three trial shapes; the third and batches of
+  8 or more still run in full.
+- **The changes of a repaired run are known.** `Reasoner::last_changes`
+  after a repair gives the triples that left the closure and adds none;
+  a removed assertion that stays entailed is no change.
+- **Undoing a recent addition is constant-time** in the base and the
+  store: neither is rewritten whole to drop a triple added since.
+
+### Added
+
+- **`Reasoner::deletion_profile`** (`profile::Deletion`, marked
+  `#[non_exhaustive]`): for a run whose removals came after a run, what
+  the repair did (overdeleted, put back, its budget and the steps spent)
+  or why the run was a full one. All zero for a run that was a full one
+  before the repair could be asked: removals and additions before one
+  run, the first run, after a change of switches, or after loading a
+  snapshot saved with removals pending.
+  For the bench's removal-cost example. `Profile` keeps the fields of
+  0.2.3.
+
+Snapshots stay at format 2: a reasoner saved between a removal and its
+run is saved as one whose full run is due.
+
 ## 0.2.3 — 2026-11-29
 
 ### Added

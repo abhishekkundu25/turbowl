@@ -12,7 +12,22 @@
 //! core once; the incremental test inserts the input in random batches with
 //! `reason()` between, then removes a random part and runs again, then puts
 //! it back and runs again, and each state must equal a full evaluation of
-//! its base.
+//! its base. The removal test reasons over the whole input, then removes
+//! one to four random base triples eight times, with `reason()` after each
+//! (one step in four also puts back a triple removed earlier, before the
+//! run): each state must equal a full evaluation of its base, and each
+//! run's changes, when known, must be the reference's difference (nothing
+//! added, but at a step that put a triple back); a run the profile says
+//! was repaired must know them. Half its iterations turn off the switches
+//! that send every removal to the full run (`equality`, `checks`,
+//! `trivial`, `literal-values`), and its reasoners give a repair a least
+//! budget (`Reasoner::set_repair_floor`), since these inputs are too small
+//! for one by default. The shard prints how many runs after removals were
+//! repaired, and why the others ran in full, and fails when none was.
+//! Its last state must prove the first 8 (CHAOS_EXPLAINED) inferred
+//! triples and diagnostics of a fresh reasoner over the same base, each
+//! proof checked by the reference rules. It runs 200 iterations by default
+//! (CHAOS_ITERS), the others 400.
 //!
 //! Every iteration runs the core twice, side by side: at one thread
 //! (`Threads::ONE`) and at all cores with every round in parallel however
@@ -88,6 +103,12 @@ const MAX_SIZE: usize = 48;
 /// the largest inputs and a loaded machine.
 const ITERATION_BUDGET: Duration = Duration::from_secs(30);
 
+/// The least budget of a repair after removals
+/// (`Reasoner::set_repair_floor`): the inputs are too small for the share
+/// a closure gets by default, under which every removal runs in full.
+/// 4,096 steps after the 512 of the fixed work.
+const REPAIR_FLOOR: usize = 4608;
+
 /// Each test runs as this many shards, which the harness runs in parallel.
 const SHARDS: usize = 2;
 
@@ -133,6 +154,28 @@ fn configuration_of(seed: u64, i: usize) -> Switches {
             .into_iter()
             .fold(Switches::complete(), |on, s| if rng.one_in(2) { on.off(s) } else { on }),
     }
+}
+
+/// Mixed into the seed for the removal test's stream of repair-friendly
+/// configurations, so that the other tests' configurations stay as they
+/// were.
+const FRIENDLY: u64 = 0xF1E2_D3C4_B5A6_9788;
+
+/// The configuration of the removal test's iteration `i`: the drawn one
+/// ([`configuration_of`]), or in half the iterations (unless CHAOS_SWITCHES
+/// is set) the drawn one with the switches that send every removal to the
+/// full run turned off: `equality` (an `owl:sameAs` class), `checks` (a
+/// finding), `trivial` and `literal-values`. Most generated inputs hold an
+/// `owl:sameAs` triple or a finding, so the drawn configurations alone
+/// repair a few percent of the runs.
+fn removal_configuration_of(seed: u64, i: usize) -> Switches {
+    let drawn = configuration_of(seed, i);
+    if std::env::var("CHAOS_SWITCHES").is_ok() || Rng::at(seed ^ FRIENDLY, i).one_in(2) {
+        return drawn;
+    }
+    [Switch::Equality, Switch::Checks, Switch::Trivial, Switch::LiteralValues]
+        .into_iter()
+        .fold(drawn, Switches::off)
 }
 
 /// A configuration as CHAOS_SWITCHES writes it: `default`, `complete`,
@@ -343,9 +386,11 @@ impl Twins {
         let mut one = Reasoner::with_switches(switches);
         one.set_threads(Threads::ONE);
         one.track_changes(true);
+        one.set_repair_floor(REPAIR_FLOOR);
         let mut all = Reasoner::with_switches(switches);
         all.set_threads(Threads::ALL.every_round());
         all.track_changes(true);
+        all.set_repair_floor(REPAIR_FLOOR);
         Twins { one, all }
     }
 
@@ -572,7 +617,13 @@ struct Watchdog {
 
 impl Watchdog {
     fn new(kind: &'static str) -> Watchdog {
-        let budget = Duration::from_millis(env_or("CHAOS_ITERATION_BUDGET_MS", ITERATION_BUDGET.as_millis() as u64));
+        // A removal iteration evaluates the reference up to ten times, the
+        // others two or three: twice the budget.
+        let scale = if kind == "removal" { 2 } else { 1 };
+        let budget = Duration::from_millis(env_or(
+            "CHAOS_ITERATION_BUDGET_MS",
+            scale * ITERATION_BUDGET.as_millis() as u64,
+        ));
         let slot: Arc<Mutex<Running>> = Arc::default();
         let weak = Arc::downgrade(&slot);
         std::thread::spawn(move || {
@@ -639,14 +690,19 @@ fn run(
     check: impl Fn(&[Triple], Switches, &mut Rng, &mut Rng, &dyn Fn(usize) -> Option<Cancels>) -> Result<Done, String>,
 ) {
     let seed = env_or("CHAOS_SEED", default_seed);
-    let iters = env_or("CHAOS_ITERS", 400usize);
+    let removal = kind == "removal";
+    let iters = env_or("CHAOS_ITERS", if removal { REMOVAL_ITERS } else { 400usize });
     let mut watchdog = Watchdog::new(kind);
     // Compared iterations by configuration: default, complete or random.
     let (mut too_large, mut proofs, mut cancelled) = (0, 0, 0);
     let mut compared = std::collections::BTreeMap::<String, usize>::new();
     for i in iterations(iters, k) {
         let (input, mut rng) = input_of(seed, i);
-        let switches = configuration_of(seed, i);
+        let switches = if removal {
+            removal_configuration_of(seed, i)
+        } else {
+            configuration_of(seed, i)
+        };
         let at = Iteration {
             seed,
             iters,
@@ -681,9 +737,20 @@ fn run(
         }
     }
     let total: usize = compared.values().sum();
+    let paths = PATHS.with(|p| std::mem::take(&mut *p.borrow_mut()));
+    if !paths.is_empty() {
+        say(&format!("{kind} shard {k}: runs after removals by path: {paths:?}"));
+    }
     say(&format!(
         "{kind} shard {k}: {total} compared ({compared:?}), {proofs} proofs checked, {cancelled} runs cancelled; not compared: {too_large} too large for the reference"
     ));
+    // A build that never repairs would pass every comparison: the shard
+    // fails when none of its runs after removals was repaired. Not with a
+    // configuration or an iteration chosen, nor with a few iterations.
+    let chosen = std::env::var("CHAOS_SWITCHES").is_ok() || std::env::var("CHAOS_ONLY").is_ok();
+    if removal && !chosen && total >= 50 && !paths.contains_key("repaired") {
+        panic!("{kind} shard {k}: no run after removals was repaired ({paths:?})");
+    }
 }
 
 /// One full run equals the reference, and its proofs are valid.
@@ -775,8 +842,190 @@ fn incremental(
     })
 }
 
+/// The removal test's iterations, both shards (CHAOS_ITERS overrides it):
+/// each evaluates the reference up to nine times, and the whole chaos file
+/// runs under `timeout 120`.
+const REMOVAL_ITERS: usize = 200;
+
 const FULL_SEED: u64 = 0x5EED_0005;
 const INCREMENTAL_SEED: u64 = 0x5EED_0105;
+const REMOVAL_SEED: u64 = 0x5EED_0205;
+
+fn removals(
+    input: &[Triple],
+    switches: Switches,
+    rng: &mut Rng,
+    explanations: &mut Rng,
+    cancels: &dyn Fn(usize) -> Option<Cancels>,
+) -> Result<Done, String> {
+    let mut base: HashSet<Triple> = input.iter().cloned().collect();
+    let Some(whole) = reference(&base, switches) else {
+        return Ok(Done::TooLarge);
+    };
+    let mut twins = Twins::new(switches);
+    twins.insert(&input.iter().collect::<Vec<_>>());
+    twins.reason()?;
+    if let Some(diff) = difference(&whole, &core_state(&twins.one)) {
+        return Err(diff);
+    }
+    let cancel = cancels(9);
+    let mut stopped = 0;
+    let mut previous = whole;
+    let mut removed: Vec<Triple> = Vec::new();
+    for step in 0..8 {
+        let mut ordered: Vec<_> = base.iter().cloned().collect();
+        ordered.sort_by_cached_key(ToString::to_string);
+        let mut gone = Vec::new();
+        for _ in 0..1 + rng.below(4) {
+            if ordered.is_empty() {
+                break;
+            }
+            gone.push(ordered.remove(rng.below(ordered.len())));
+        }
+        twins.remove(&gone.iter().collect::<Vec<_>>());
+        for t in &gone {
+            base.remove(t);
+        }
+        // One step in four also puts back a triple removed at an earlier
+        // step, before the run: a removal and an addition before one run,
+        // which runs in full and may add triples.
+        let back = (!removed.is_empty() && rng.one_in(4)).then(|| removed.swap_remove(rng.below(removed.len())));
+        if let Some(t) = &back {
+            twins.insert(&[t]);
+            base.insert(t.clone());
+        }
+        removed.extend(gone.iter().cloned());
+        let Some(expected) = reference(&base, switches) else {
+            return Ok(Done::TooLarge);
+        };
+        if let Some(c) = cancel.filter(|c| c.run == step + 1) {
+            let cancelled = twins.cancel_at(c.run_check)?;
+            stopped += cancelled;
+            if cancelled == 0 {
+                // The run reached its end: the next one has nothing to do.
+                previous = expected.clone();
+            }
+        }
+        twins.reason()?;
+        if let Some(diff) = difference(&expected, &core_state(&twins.one)) {
+            return Err(format!(
+                "removal step {step}, removed {gone:?}, put back {back:?}:\n{diff}"
+            ));
+        }
+        // A mixed step's changes are checked by `Twins::reason` alone: it
+        // may add triples.
+        if back.is_none() {
+            removal_changes(&twins.one, &previous.0, &expected.0)
+                .map_err(|why| format!("removal step {step}, removed {gone:?}: {why}"))?;
+            count_path(&twins.one);
+        } else {
+            PATHS.with(|p| *p.borrow_mut().entry("mixed").or_default() += 1);
+        }
+        previous = expected;
+    }
+    let mut final_input: Vec<_> = base.into_iter().collect();
+    final_input.sort_by_cached_key(ToString::to_string);
+    same_proofs_as_fresh(&twins.one, &final_input, switches)?;
+    let proofs = explain(&final_input, &twins, switches, explanations, cancel)?;
+    Ok(Done::Compared {
+        proofs,
+        cancelled: stopped,
+    })
+}
+
+/// After removals, `r` proves each of the first [`EXPLAINED`] (or
+/// CHAOS_EXPLAINED) inferred
+/// triples and diagnostics (in sorted order) of a fresh reasoner over its
+/// base `input`, with a proof the reference rules check against that base.
+/// The proof need not be the fresh reasoner's: which of several proofs a
+/// search finds depends on the reasoner's history (its representatives and
+/// term ids), after a full run as after a repair.
+fn same_proofs_as_fresh(r: &Reasoner, input: &[Triple], switches: Switches) -> Result<(), String> {
+    let base: HashSet<Triple> = input.iter().cloned().collect();
+    let mut fresh = Reasoner::with_switches(switches);
+    fresh.insert(input.iter().map(|t| t.as_ref()));
+    fresh.reason();
+    let mine = r.explainer().map_err(|e| e.to_string())?;
+    let n = env_or("CHAOS_EXPLAINED", EXPLAINED);
+    let mut inferred: Vec<Triple> = fresh.inferred().collect();
+    inferred.sort_by_cached_key(ToString::to_string);
+    for t in inferred.iter().take(n) {
+        let Some(proof) = mine.explain(t.as_ref()) else {
+            return Err(format!(
+                "after removals, no proof of {t}, which a fresh reasoner proves"
+            ));
+        };
+        check_proof(&proof, &base, switches).map_err(|e| format!("after removals, the proof of {t}: {e}"))?;
+    }
+    for d in fresh.diagnostics().iter().take(n) {
+        let Some(proof) = mine.explain_diagnostic(d) else {
+            return Err(format!(
+                "after removals, no proof of the diagnostic {} {:?}",
+                d.code, d.terms
+            ));
+        };
+        check_proof(&proof, &base, switches).map_err(|e| {
+            format!(
+                "after removals, the proof of the diagnostic {} {:?}: {e}",
+                d.code, d.terms
+            )
+        })?;
+    }
+    Ok(())
+}
+
+thread_local! {
+    /// The removal test's runs on this thread (one shard), by the path the
+    /// one-thread reasoner took: `repaired`, or why it ran in full.
+    static PATHS: std::cell::RefCell<std::collections::BTreeMap<&'static str, usize>> =
+        const { std::cell::RefCell::new(std::collections::BTreeMap::new()) };
+}
+
+/// Counts the path the last run of `r` took, for the shard's summary.
+fn count_path(r: &Reasoner) {
+    let deletion = r.deletion_profile();
+    if deletion.removed > 0 {
+        let path = deletion.fallback.unwrap_or("repaired");
+        PATHS.with(|p| *p.borrow_mut().entry(path).or_default() += 1);
+    }
+}
+
+/// The changes of a run after removals only, against the reference's
+/// closures before and after: nothing added, and the reference's
+/// difference removed. A repaired run (no fallback in the profile) knows
+/// its changes.
+fn removal_changes(r: &Reasoner, before: &HashSet<Triple>, after: &HashSet<Triple>) -> Result<(), String> {
+    let deletion = r.deletion_profile();
+    let Some(c) = r.last_changes() else {
+        if deletion.removed > 0 && deletion.fallback.is_none() {
+            return Err(format!("a repaired run does not know its changes: {deletion:?}"));
+        }
+        return Ok(());
+    };
+    if let Some(t) = c.added().next() {
+        return Err(format!("a run after removals added {t} ({deletion:?})"));
+    }
+    let removed: HashSet<Triple> = c.removed().collect();
+    let want: HashSet<Triple> = before.difference(after).cloned().collect();
+    if removed != want {
+        let missing: Vec<String> = want.difference(&removed).map(ToString::to_string).collect();
+        let extra: Vec<String> = removed.difference(&want).map(ToString::to_string).collect();
+        return Err(format!(
+            "the removed triples are not the reference's difference ({deletion:?}): missing {missing:?}, extra {extra:?}"
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn removal_runs_match_a_full_run_0() {
+    run("removal", REMOVAL_SEED, 0, removals);
+}
+
+#[test]
+fn removal_runs_match_a_full_run_1() {
+    run("removal", REMOVAL_SEED, 1, removals);
+}
 
 #[test]
 fn full_runs_match_the_reference_0() {

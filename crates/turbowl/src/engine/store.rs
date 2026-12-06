@@ -50,6 +50,8 @@ use super::variable::Variable;
 use crate::profile::{self, Clock, Parts, Step};
 use rustc_hash::FxHashMap;
 
+mod deletion;
+
 /// A `(subject, object)` pair, or `(object, subject)` in an object index.
 pub(crate) type Pair = (u32, u32);
 

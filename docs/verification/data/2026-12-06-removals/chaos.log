@@ -1,0 +1,62 @@
+# turbowl-reference --test chaos, each shard alone (--exact), under timeout 120 and the 2 GB watchdog, on the final code.
+== CHAOS_ITERS=1000 full_runs_match_the_reference_0
+== turbowl-reference chaos full_runs_match_the_reference_0 --exact (load averages: 4.86 6.98 6.61)
+full shard 0: 497 compared ({"complete": 164, "default": 183, "random": 150}), 6972 proofs checked, 268 runs cancelled; not compared: 3 too large for the reference
+full slowest iterations: 336 (5.28s), 357 (2.13s), 360 (2.12s), 340 (2.06s), 250 (1.59s)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 44.77s
+WATCHDOG: peak rss 592112KB
+exit 0
+== CHAOS_ITERS=1000 full_runs_match_the_reference_1
+== turbowl-reference chaos full_runs_match_the_reference_1 --exact (load averages: 3.96 6.46 6.44)
+full shard 1: 496 compared ({"complete": 173, "default": 146, "random": 177}), 6919 proofs checked, 274 runs cancelled; not compared: 4 too large for the reference
+full slowest iterations: 994 (6.17s), 531 (4.68s), 515 (3.23s), 875 (3.10s), 946 (2.89s)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 47.41s
+WATCHDOG: peak rss 704288KB
+exit 0
+== CHAOS_ITERS=1000 incremental_runs_match_a_full_run_0
+== turbowl-reference chaos incremental_runs_match_a_full_run_0 --exact (load averages: 3.03 5.83 6.21)
+incremental shard 0: 499 compared ({"complete": 159, "default": 157, "random": 183}), 6958 proofs checked, 248 runs cancelled; not compared: 1 too large for the reference
+incremental slowest iterations: 10 (5.90s), 378 (4.82s), 342 (2.36s), 474 (1.99s), 379 (1.69s)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 44.11s
+WATCHDOG: peak rss 1015504KB
+exit 0
+== CHAOS_ITERS=1000 incremental_runs_match_a_full_run_1
+== turbowl-reference chaos incremental_runs_match_a_full_run_1 --exact (load averages: 3.40 5.57 6.09)
+incremental shard 1: 495 compared ({"complete": 168, "default": 143, "random": 184}), 6934 proofs checked, 258 runs cancelled; not compared: 5 too large for the reference
+incremental slowest iterations: 535 (5.79s), 804 (5.32s), 961 (2.92s), 501 (2.01s), 900 (1.87s)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 51.71s
+WATCHDOG: peak rss 776992KB
+exit 0
+== CHAOS_ITERS=800 removal_runs_match_a_full_run_0 (half the iterations repair-friendly, the tests' floor)
+== turbowl-reference chaos removal_runs_match_a_full_run_0 --exact (load averages: 2.77 5.06 5.87)
+removal shard 0: runs after removals by path: {"budget": 556, "configuration": 558, "equality": 611, "findings": 49, "mixed": 712, "repaired": 417}
+removal shard 0: 397 compared ({"complete": 56, "default": 69, "random": 272}), 3811 proofs checked, 250 runs cancelled; not compared: 3 too large for the reference
+removal slowest iterations: 67 (16.27s), 29 (5.78s), 242 (3.90s), 388 (3.29s), 133 (3.18s)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 63.62s
+WATCHDOG: peak rss 180848KB
+exit 0
+== CHAOS_ITERS=800 removal_runs_match_a_full_run_1 (half the iterations repair-friendly, the tests' floor)
+== turbowl-reference chaos removal_runs_match_a_full_run_1 --exact (load averages: 3.13 4.73 5.69)
+removal shard 1: runs after removals by path: {"budget": 442, "configuration": 640, "equality": 620, "findings": 68, "mixed": 726, "repaired": 429}
+removal shard 1: 399 compared ({"complete": 59, "default": 66, "random": 274}), 3906 proofs checked, 251 runs cancelled; not compared: 1 too large for the reference
+removal slowest iterations: 575 (5.34s), 425 (2.62s), 612 (2.36s), 736 (2.31s), 551 (1.88s)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 47.97s
+WATCHDOG: peak rss 173920KB
+exit 0
+== CHAOS_ITERS=800 CHAOS_SWITCHES=property-chains,schema,identity removal_runs_match_a_full_run_0
+== turbowl-reference chaos removal_runs_match_a_full_run_0 --exact (load averages: 2.92 4.44 5.53)
+removal shard 0: runs after removals by path: {"budget": 1058, "equality": 540, "mixed": 718, "repaired": 608}
+removal shard 0: 400 compared ({"random": 400}), 2936 proofs checked, 296 runs cancelled; not compared: 0 too large for the reference
+removal slowest iterations: 336 (286.02ms), 8 (275.81ms), 284 (255.93ms), 310 (215.56ms), 143 (207.40ms)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 15.28s
+WATCHDOG: peak rss 36864KB
+exit 0
+== CHAOS_ITERS=800 CHAOS_SWITCHES=property-chains,schema,identity removal_runs_match_a_full_run_1
+== turbowl-reference chaos removal_runs_match_a_full_run_1 --exact (load averages: 4.16 4.63 5.58)
+removal shard 1: runs after removals by path: {"budget": 1061, "equality": 557, "mixed": 727, "repaired": 587}
+removal shard 1: 400 compared ({"random": 400}), 2903 proofs checked, 289 runs cancelled; not compared: 0 too large for the reference
+removal slowest iterations: 411 (318.64ms), 758 (304.20ms), 408 (266.30ms), 419 (215.54ms), 428 (197.79ms)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 9 filtered out; finished in 15.91s
+WATCHDOG: peak rss 28432KB
+exit 0
+end

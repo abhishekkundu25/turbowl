@@ -285,6 +285,12 @@
 //!
 //! Everything else (term ids, the dictionary, relations, the engine, the
 //! rule families) is internal: see `CONTEXT.md` for the words.
+//! [`Reasoner::deletion_profile`] ([`profile::Deletion`]) is public for the
+//! bench's removal-cost example (`crates/bench/examples/removal_cost.rs`):
+//! what a repair after removals did, or why the run was a full one.
+//! [`profile::Profile`] keeps the fields of 0.2.3. `Reasoner::set_repair_floor`
+//! (hidden from the docs) gives a repair a least budget, for chaos and the
+//! tests, whose closures are too small for one by default.
 
 mod cancel;
 mod changes;

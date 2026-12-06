@@ -1102,3 +1102,23 @@ fn a_store_builds_its_object_index_in_place() {
         }
     }
 }
+
+/// A removal between runs gives back the room of what it removed: the
+/// batches it rewrites hold at most an eighth of their length spare.
+#[test]
+fn a_removal_gives_back_its_room() {
+    let mut var: Variable<(u32, u32)> = Variable::new();
+    var.extend((0..10_000u32).map(|i| (i, 0)));
+    var.changed();
+    var.changed();
+    let gone: Vec<(u32, u32)> = (0..9_000u32).map(|i| (i, 0)).collect();
+    assert_eq!(var.remove(&gone), 9_000);
+    assert_eq!(var.len(), 1_000);
+    let (stable, recent) = var.bytes();
+    let pairs = (var.len() + var.len() / 8) * size_of::<(u32, u32)>();
+    assert!(
+        stable + recent <= pairs + 64,
+        "{stable} + {recent} bytes for {} pairs",
+        var.len()
+    );
+}

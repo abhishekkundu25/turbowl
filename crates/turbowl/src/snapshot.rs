@@ -28,7 +28,9 @@
 //! - `CONF`, the configuration: a `u8` count of the switches that are on,
 //!   then each one's name as a string8 ([`Switch::name`]); a `u8` state:
 //!   0 the closure is the base's, 1 base triples were added since the last
-//!   run (an incremental run is due), 2 a full run is due.
+//!   run (an incremental run is due), 2 a full run is due (also written
+//!   for base triples removed since the last run: the loaded reasoner
+//!   runs in full instead of repairing the closure).
 //! - `TERM`, the dictionary: a `u32` count of the documents loaded (the
 //!   blank-node scopes handed out); a count of terms; a count of text bytes;
 //!   then each term in id order: a `u8` kind (0 an IRI, 1 a blank node, 2 a
@@ -546,7 +548,7 @@ fn encode(s: &mut impl Sink, section: Section, saved: &Saved<'_>) -> io::Result<
             // queued in this one is never read.
             let queued: Vec<[u32; 3]> = match saved.state {
                 State::Added => saved.closure.queued().map(|(s, p, o)| [s, p, o]).collect(),
-                State::Current | State::Full => Vec::new(),
+                State::Current | State::Full | State::Removed => Vec::new(),
             };
             s.count(queued.len())?;
             s.triples(&queued)
@@ -566,7 +568,9 @@ fn state_code(state: State) -> u8 {
     match state {
         State::Current => 0,
         State::Added => 1,
-        State::Full => 2,
+        // Removals pending for a repair are not saved: the loaded reasoner
+        // runs in full, and the format stays the one 0.2.0 reads.
+        State::Full | State::Removed => 2,
     }
 }
 
@@ -784,7 +788,8 @@ fn restore(
     let counted = match state {
         State::Current => Some(rdf),
         State::Added => Some(rdf.saturating_add(queued.len())),
-        State::Full => None,
+        // Never read: removals pending are written as a full run due.
+        State::Full | State::Removed => None,
     };
     if counted.is_some_and(|c| c < base_len) {
         return Err(format!(

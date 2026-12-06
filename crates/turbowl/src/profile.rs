@@ -48,6 +48,45 @@ pub struct Profile {
     pub memory: Memory,
 }
 
+/// The repair of a run after removals (`reasoner/removals.rs`), read with
+/// [`Reasoner::deletion_profile`](crate::Reasoner::deletion_profile): it
+/// overdeletes what the removed triples may have supported, puts back
+/// what a rule still derives, and the run's forward rounds derive the
+/// rest.
+///
+/// Set by a run whose removals came after a run that kept the closure
+/// (only removals since, by [`Reasoner::remove`](crate::Reasoner::remove)
+/// or a `set_base` that only removes): what the repair did, or why the run
+/// was a full one instead. All zero, with no fallback, for any other run:
+/// one after no removal, and one that was a full run before the repair
+/// could be asked (the first run, after `clear`, after a change of
+/// switches, after loading a snapshot saved with removals pending, or
+/// after removals and additions before one run).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Deletion {
+    /// The base triples removed since the run before.
+    pub removed: usize,
+    /// The stored triples the repair overdeleted.
+    pub overdeleted: usize,
+    /// The overdeleted triples a rule still derived, queued for the
+    /// forward rounds.
+    pub restored: usize,
+    /// The repair's query passes: overdeletion's, then the survivors'.
+    pub passes: usize,
+    /// The repair's work budget, in steps (a share of the stored closure).
+    pub budget: usize,
+    /// The steps of the budget it spent.
+    pub steps: usize,
+    /// The repair's time, before the forward rounds, in nanoseconds.
+    pub ns: u64,
+    /// Why the run was a full one instead of a repair, when it was:
+    /// `configuration`, `equality`, `findings`, `cost` (decided before any
+    /// work), `budget`, `unbound_query`, `builtin_query` or
+    /// `invalid_counts` (after some).
+    pub fallback: Option<&'static str>,
+}
+
 /// One round: every family that is on, run once over the store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Round {
