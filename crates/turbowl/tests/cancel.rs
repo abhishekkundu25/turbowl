@@ -214,6 +214,44 @@ fn a_run_after_a_removal_cancelled_at_any_check_keeps_nothing() {
     }
 }
 
+/// A run after a removal that is repaired (no `owl:sameAs` class, no
+/// finding, a budget that holds the repair), cancelled at each of its
+/// checks in turn: most of its checks fall inside the repair, which checks
+/// every 64 steps, and none leaves a partial result.
+#[test]
+fn a_repaired_run_cancelled_at_any_check_keeps_nothing() {
+    const N: usize = 8;
+    let mut text = String::from(
+        "ex:R owl:onProperty ex:p ; owl:someValuesFrom ex:C0 .
+         ex:x a ex:C0 . ex:w a ex:C0 . ex:y ex:p ex:x . ex:v ex:p ex:w .\n",
+    );
+    for i in 0..N {
+        text.push_str(&format!("ex:C{i} rdfs:subClassOf ex:C{} .\n", i + 1));
+    }
+    let removed = Triple::new(ex("x"), oxrdf::vocab::rdf::TYPE, ex("C0"));
+    let without = text.replace("ex:x a ex:C0 . ", "");
+    for track in [false, true] {
+        let prepare = || {
+            let mut r = Reasoner::new();
+            // So small a closure runs its removals in full by default.
+            r.set_repair_floor(4608);
+            r.track_changes(track);
+            load(&mut r, &text);
+            r.reason();
+            r.remove([removed.as_ref()]);
+            r
+        };
+        let mut r = prepare();
+        r.reason();
+        let d = r.deletion_profile();
+        assert!(d.fallback.is_none() && d.overdeleted > N, "repaired: {d:?}");
+        let rounds = r.profile().rounds.len();
+        let checks = checks_made(prepare());
+        assert!(checks > 2 * (rounds + 2), "{checks} checks, {rounds} rounds");
+        assert_eq!(cancel_at_every_check(Switches::default(), &[&without], prepare), checks);
+    }
+}
+
 /// A run cancelled from another thread stops within its longest round and
 /// step, plus 10 ms for the thread to be scheduled.
 #[test]

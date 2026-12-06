@@ -37,6 +37,9 @@ struct Case {
     removed: &'static str,
     alternate: &'static str,
     path: Option<&'static str>,
+    /// The full run is due only after some repair work (steps spent), not
+    /// at the gate before it.
+    late: bool,
 }
 
 fn case(name: &'static str, base: &'static str, removed: &'static str, alternate: &'static str) -> Case {
@@ -47,6 +50,7 @@ fn case(name: &'static str, base: &'static str, removed: &'static str, alternate
         removed,
         alternate,
         path: None,
+        late: false,
     }
 }
 
@@ -67,9 +71,11 @@ fn run(c: &Case, alternate: bool, canon: bool) {
     let base = parse(&text);
     let removed = parse(c.removed);
     let mut r = Reasoner::with_switches(c.switches);
-    // These closures are too small for a repair's default budget: 4,096
-    // steps after the 512 of the fixed work.
-    r.set_repair_floor(4608);
+    // These closures are too small for a repair's default budget. The
+    // floor is high, so that each case takes the path it names whatever
+    // the repair costs: the matrix checks what a repair gives, and
+    // `tests/removals.rs` checks the budget.
+    r.set_repair_floor(1 << 16);
     r.insert(base.iter().map(Triple::as_ref));
     r.reason();
     r.track_changes(true);
@@ -80,6 +86,9 @@ fn run(c: &Case, alternate: bool, canon: bool) {
     let path = r.deletion_profile().fallback;
     let want = if canon { Some("equality") } else { c.path };
     assert_eq!(path, want, "{label}: the path ({:?})", r.deletion_profile());
+    if c.late && !canon {
+        assert!(r.deletion_profile().steps > 0, "{label}: after some work");
+    }
 
     let kept: Vec<Triple> = base.into_iter().filter(|t| !removed.contains(t)).collect();
     let mut fresh = Reasoner::with_switches(c.switches);
@@ -141,10 +150,16 @@ fn class_rules() {
             " ex:D rdfs:subClassOf ex:B . ex:x a ex:D .",
         ),
         case(
-            "cax-eqc1, cax-eqc2",
+            "cax-eqc1",
             "ex:A owl:equivalentClass ex:B . ex:B rdfs:subClassOf ex:C . ex:x a ex:A .",
             "ex:x a ex:A .",
             " ex:x a ex:B .",
+        ),
+        case(
+            "cax-eqc2",
+            "ex:A owl:equivalentClass ex:B . ex:A rdfs:subClassOf ex:C . ex:x a ex:B .",
+            "ex:x a ex:B .",
+            " ex:x a ex:A .",
         ),
         case(
             "cls-int1",
@@ -242,16 +257,28 @@ fn property_rules() {
             " ex:r rdfs:subPropertyOf ex:q . ex:x ex:r ex:y .",
         ),
         case(
-            "prp-eqp1, prp-eqp2",
-            "ex:p owl:equivalentProperty ex:q . ex:x ex:p ex:y .",
+            "prp-eqp1",
+            "ex:p owl:equivalentProperty ex:q . ex:q rdfs:domain ex:D . ex:x ex:p ex:y .",
             "ex:x ex:p ex:y .",
             " ex:x ex:q ex:y .",
         ),
         case(
-            "prp-inv1, prp-inv2",
+            "prp-eqp2",
+            "ex:p owl:equivalentProperty ex:q . ex:p rdfs:domain ex:D . ex:x ex:q ex:y .",
+            "ex:x ex:q ex:y .",
+            " ex:x ex:p ex:y .",
+        ),
+        case(
+            "prp-inv1",
             "ex:p owl:inverseOf ex:q . ex:q rdfs:domain ex:D . ex:x ex:p ex:y .",
             "ex:x ex:p ex:y .",
             " ex:y ex:q ex:x .",
+        ),
+        case(
+            "prp-inv2",
+            "ex:p owl:inverseOf ex:q . ex:p rdfs:domain ex:D . ex:y ex:q ex:x .",
+            "ex:y ex:q ex:x .",
+            " ex:x ex:p ex:y .",
         ),
         case(
             "prp-symp",
@@ -320,17 +347,40 @@ fn schema_rules() {
         Case {
             switches: schema,
             ..case(
-                "scm-int, scm-uni",
-                "ex:C owl:intersectionOf ( ex:A ex:B ) . ex:U owl:unionOf ( ex:A ex:B ) . ex:x a ex:C .",
-                "ex:x a ex:C .",
-                " ex:x a ex:A, ex:B .",
+                "scm-int, scm-uni, a list cell",
+                "ex:C owl:intersectionOf ex:l . ex:U owl:unionOf ex:l .
+                 ex:l rdf:first ex:A ; rdf:rest ex:m . ex:m rdf:first ex:B ; rdf:rest rdf:nil .",
+                "ex:m rdf:first ex:B .",
+                " ex:C rdfs:subClassOf ex:B . ex:B rdfs:subClassOf ex:U .",
+            )
+        },
+        Case {
+            switches: schema,
+            ..case(
+                "scm-int, the axiom",
+                "ex:C owl:intersectionOf ex:l . ex:U owl:unionOf ex:l .
+                 ex:l rdf:first ex:A ; rdf:rest ex:m . ex:m rdf:first ex:B ; rdf:rest rdf:nil .",
+                "ex:C owl:intersectionOf ex:l .",
+                " ex:C rdfs:subClassOf ex:A, ex:B .",
+            )
+        },
+        Case {
+            switches: schema,
+            ..case(
+                "scm-uni, the axiom",
+                "ex:C owl:intersectionOf ex:l . ex:U owl:unionOf ex:l .
+                 ex:l rdf:first ex:A ; rdf:rest ex:m . ex:m rdf:first ex:B ; rdf:rest rdf:nil .",
+                "ex:U owl:unionOf ex:l .",
+                " ex:A rdfs:subClassOf ex:U . ex:B rdfs:subClassOf ex:U .",
             )
         },
     ]);
 }
 
-/// Keys and maximum cardinalities make terms equal: the repair gives up on
-/// the `owl:sameAs` head (or runs in full beside the class it made).
+/// Keys and maximum cardinalities make terms equal: a removal beside the
+/// class they made runs in full before any work. A functional property
+/// whose subject has one value makes that value `owl:sameAs` itself, no
+/// class: the repair gives up on that head, after some work.
 #[test]
 fn equality_rules() {
     let identity = Switches::default().on(Switch::Identity);
@@ -363,6 +413,16 @@ fn equality_rules() {
                 "ex:p a owl:FunctionalProperty . ex:x ex:p ex:a, ex:b .",
                 "ex:x ex:p ex:b .",
                 " ex:y ex:p ex:a, ex:b .",
+            )
+        },
+        Case {
+            path: Some("equality"),
+            late: true,
+            ..case(
+                "prp-fp, a self-equality",
+                "ex:p a owl:FunctionalProperty . ex:x ex:p ex:a .",
+                "ex:x ex:p ex:a .",
+                " ex:y ex:p ex:a .",
             )
         },
     ]);
