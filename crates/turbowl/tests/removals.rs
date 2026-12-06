@@ -256,6 +256,16 @@ fn a_snapshot_between_a_removal_and_its_run_says_a_full_run_is_due() {
     assert!(restored.profile().rounds[0].delta > 2, "from the base and the facts");
     assert_eq!(closure(&r), closure(&restored));
     assert!(!closure(&restored).contains(&typed("x", "B").to_string()));
+    // A snapshot of a reasoner with nothing pending loads as one: its next
+    // removal is repaired.
+    let mut current = Vec::new();
+    restored.write_snapshot(&mut current).unwrap();
+    let mut loaded = Reasoner::from_snapshot_bytes(&current).unwrap();
+    loaded.set_repair_floor(FLOOR);
+    loaded.remove([input[1].as_ref()]);
+    loaded.reason();
+    assert_eq!(loaded.deletion_profile().fallback, None, "repaired after a load");
+    assert!(!closure(&loaded).contains(&typed("y", "B").to_string()));
 }
 
 /// A `set_base` that only removes is repaired.
@@ -637,21 +647,25 @@ fn a_closure_whose_budget_holds_no_removal_runs_every_removal_in_full() {
 }
 
 /// Above it, on the default path, a removal with no consequence is
-/// repaired, and the budget's first 512 steps go to the fixed work.
+/// repaired, and the budget's first 512 steps go to the fixed work. A
+/// large store of base triples keeps a budget of an eighth of them.
 #[test]
 fn a_closure_whose_budget_holds_a_removal_repairs_it() {
-    let base = people(9000, 0);
-    let mut r = Reasoner::new();
-    r.insert(base.iter().map(Triple::as_ref));
-    r.reason();
-    let gone = Triple::new(ex("x0"), ex("knows"), ex("x1"));
-    r.remove([gone.as_ref()]);
-    r.reason();
-    let d = r.deletion_profile();
-    assert_eq!(d.fallback, None, "{d:?}");
-    assert!(d.budget >= 512 + 768 && d.steps > 512, "{d:?}");
-    let kept: Vec<Triple> = base.iter().filter(|t| **t != gone).cloned().collect();
-    assert_same(&r, &fresh_of(&kept));
+    // 63,000 stored with 45,000 inferred; 420,000 stored with 50 inferred.
+    for (n, pad) in [(9000, 0), (10, 420_000)] {
+        let base = people(n, pad);
+        let mut r = Reasoner::new();
+        r.insert(base.iter().map(Triple::as_ref));
+        r.reason();
+        let gone = Triple::new(ex("x0"), ex("knows"), ex("x1"));
+        r.remove([gone.as_ref()]);
+        r.reason();
+        let d = r.deletion_profile();
+        assert_eq!(d.fallback, None, "{n}, {pad}: {d:?}");
+        assert!(d.budget >= 512 + 768 && d.steps > 512, "{n}, {pad}: {d:?}");
+        let kept: Vec<Triple> = base.iter().filter(|t| **t != gone).cloned().collect();
+        assert_same(&r, &fresh_of(&kept));
+    }
 }
 
 /// A repair that would need more work than its budget (a share of the

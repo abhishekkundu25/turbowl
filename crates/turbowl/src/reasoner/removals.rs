@@ -16,9 +16,10 @@
 //! - findings in the closure (`findings`): the repair would have to find
 //!   them again over the whole closure;
 //! - a budget that does not hold the repair's fixed work ([`FIXED`]) and
-//!   [`PER_REMOVAL`] steps for each removal (`cost`). A closure of fewer
-//!   than 51,200 RDF triples (fewer than four times its inferred triples
-//!   in steps, see [`BUDGET_SHARE`]) has none for even one removal: there
+//!   [`PER_REMOVAL`] steps for each removal (`cost`). A closure whose
+//!   count (its RDF triples, or four times its inferred ones when fewer,
+//!   but no fewer than an eighth of its RDF triples; see
+//!   [`BUDGET_SHARE`]) is under 51,200 has none for even one removal: there
 //!   every removal runs in full, as on 0.2.3 (Brick with a building model,
 //!   an editor's document), since the repair would cost about what the
 //!   full run it replaces costs.
@@ -40,13 +41,16 @@ use crate::rules::query::{Budget, Query};
 
 /// The share of the closure's work a repair may spend, in steps: one step
 /// per this many RDF triples of the closure, or of four times its inferred
-/// triples when that is fewer. A base triple costs a full run little (it is
-/// sorted into its table: about 3 ns, against 28 to 330 ns for an inferred
-/// one; indicative, `docs/verification/2026-12-06-removals.md`), so a
-/// closure that is mostly base triples is cheap to reason over and gets a
-/// budget by what it infers. A step costs 30 to 70 ns, so a repair that
-/// spends its budget out and gives up has cost at most 5% of the full run
-/// after it on LUBM, chains and class hierarchies, and up to 12% on a
+/// triples when that is fewer, but no fewer than an eighth of its RDF
+/// triples. A base triple costs a full run little (it is sorted into its
+/// table: about 3 ns, against 28 to 330 ns for an inferred one; indicative,
+/// `docs/verification/2026-12-06-removals.md`), so a closure that is mostly
+/// base triples is cheap to reason over and gets a budget by what it
+/// infers; the eighth keeps a budget for a large store of base triples, at
+/// about 4% of its full run. A step costs 30 to 70 ns, so a repair that
+/// spends its budget out and gives up has cost about 5% at most of the full
+/// run after it on LUBM, chains, class hierarchies and large stores of base
+/// triples, and up to 12% on a
 /// chain beside tens of thousands of base triples no rule reads, whose
 /// inferred triples cost little (measured, indicative). The budget counts
 /// steps, not time, so it cannot bound that share on every input.
@@ -104,7 +108,7 @@ impl Reasoner {
         // table would cost a step per predicate.
         let stored = self.rdf;
         let inferred = stored.saturating_sub(self.base.len());
-        let work = stored.min(inferred.saturating_mul(4));
+        let work = stored.min(inferred.saturating_mul(4).max(stored / 8));
         let budget = Budget::new((work / BUDGET_SHARE).max(self.repair_floor));
         self.counters.deletion.removed = self.removed.len();
         self.counters.deletion.budget = budget.left();

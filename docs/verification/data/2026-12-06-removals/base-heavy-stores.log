@@ -1,0 +1,101 @@
+# Large stores of mostly base triples (the review's fixes, iteration 17): the probe gate.rs, one thread; main / prev (6f2a2f4: min(RDF, 4 x inferred)) / cur (no fewer than an eighth of the RDF triples), alternately twice; [side round load averages].
+ 7:11  up 20 days, 23:22, 2 users, load averages: 5.15 5.11 5.87
+[main r1 5.15 5.11 5.87] svf 2000 120 5 21 | stored 240081 | remove+reason 1.092 ms | fresh full 0.719 ms | ratio 1.52 | repair 0.000 ms | main
+[prev r1 5.15 5.11 5.87] svf 2000 120 5 21 | stored 240081 | remove+reason 1.028 ms | fresh full 0.689 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r1 5.15 5.11 5.87] svf 2000 120 5 21 | stored 240081 | remove+reason 1.042 ms | fresh full 0.699 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/750
+[main r2 5.22 5.13 5.87] svf 2000 120 5 21 | stored 240081 | remove+reason 1.144 ms | fresh full 0.789 ms | ratio 1.45 | repair 0.000 ms | main
+[prev r2 5.22 5.13 5.87] svf 2000 120 5 21 | stored 240081 | remove+reason 1.120 ms | fresh full 0.761 ms | ratio 1.47 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r2 5.22 5.13 5.87] svf 2000 120 5 21 | stored 240081 | remove+reason 1.067 ms | fresh full 0.743 ms | ratio 1.44 | repair 0.000 ms | Some("cost") over=0 steps=0/750
+[main r1 5.22 5.13 5.87] svf 4000 120 5 11 | stored 480081 | remove+reason 2.260 ms | fresh full 1.456 ms | ratio 1.55 | repair 0.000 ms | main
+[prev r1 5.22 5.13 5.87] svf 4000 120 5 11 | stored 480081 | remove+reason 2.134 ms | fresh full 1.545 ms | ratio 1.38 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r1 5.22 5.13 5.87] svf 4000 120 5 11 | stored 480081 | remove+reason 2.235 ms | fresh full 1.499 ms | ratio 1.49 | repair 0.058 ms | Some("budget") over=0 steps=1500/1500
+[main r2 5.22 5.13 5.87] svf 4000 120 5 11 | stored 480081 | remove+reason 2.142 ms | fresh full 1.440 ms | ratio 1.49 | repair 0.000 ms | main
+[prev r2 5.22 5.13 5.87] svf 4000 120 5 11 | stored 480081 | remove+reason 2.123 ms | fresh full 1.471 ms | ratio 1.44 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r2 5.22 5.13 5.87] svf 4000 120 5 11 | stored 480081 | remove+reason 2.180 ms | fresh full 1.530 ms | ratio 1.43 | repair 0.052 ms | Some("budget") over=0 steps=1500/1500
+[main r1 5.22 5.13 5.87] svf 8000 120 5 11 | stored 960081 | remove+reason 4.359 ms | fresh full 2.901 ms | ratio 1.50 | repair 0.000 ms | main
+[prev r1 5.22 5.13 5.87] svf 8000 120 5 11 | stored 960081 | remove+reason 4.342 ms | fresh full 2.870 ms | ratio 1.51 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r1 5.22 5.13 5.87] svf 8000 120 5 11 | stored 960081 | remove+reason 4.366 ms | fresh full 2.883 ms | ratio 1.51 | repair 0.152 ms | Some("budget") over=6 steps=3000/3000
+[main r2 5.12 5.11 5.86] svf 8000 120 5 11 | stored 960081 | remove+reason 4.310 ms | fresh full 2.993 ms | ratio 1.44 | repair 0.000 ms | main
+[prev r2 5.12 5.11 5.86] svf 8000 120 5 11 | stored 960081 | remove+reason 5.070 ms | fresh full 3.484 ms | ratio 1.46 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r2 5.12 5.11 5.86] svf 8000 120 5 11 | stored 960081 | remove+reason 4.576 ms | fresh full 2.947 ms | ratio 1.55 | repair 0.156 ms | Some("budget") over=6 steps=3000/3000
+[main r1 5.12 5.11 5.86] chain 4 4000 120 11 | stored 480009 | remove+reason 0.000 ms | fresh full 1.431 ms | ratio 0.00 | repair 0.000 ms | main
+[prev r1 5.12 5.11 5.86] chain 4 4000 120 11 | stored 480009 | remove+reason 0.000 ms | fresh full 1.407 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[cur r1 5.12 5.11 5.86] chain 4 4000 120 11 | stored 480009 | remove+reason 0.000 ms | fresh full 1.444 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=3 steps=1364/1500 / Some("budget") over=0 steps=1500/1500
+[main r2 5.12 5.11 5.86] chain 4 4000 120 11 | stored 480009 | remove+reason 0.000 ms | fresh full 1.467 ms | ratio 0.00 | repair 0.000 ms | main
+[prev r2 5.12 5.11 5.86] chain 4 4000 120 11 | stored 480009 | remove+reason 0.000 ms | fresh full 1.447 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[cur r2 5.12 5.11 5.86] chain 4 4000 120 11 | stored 480009 | remove+reason 0.000 ms | fresh full 1.484 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=3 steps=1364/1500 / Some("budget") over=0 steps=1500/1500
+[main r1 5.12 5.11 5.86] chain 4 8000 120 11 | stored 960009 | remove+reason 0.000 ms | fresh full 2.878 ms | ratio 0.00 | repair 0.000 ms | main
+[prev r1 5.12 5.11 5.86] chain 4 8000 120 11 | stored 960009 | remove+reason 0.001 ms | fresh full 2.929 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[cur r1 5.03 5.09 5.84] chain 4 8000 120 11 | stored 960009 | remove+reason 0.000 ms | fresh full 2.865 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=3 steps=1364/3000 / Some("budget") over=0 steps=3000/3000
+[main r2 5.03 5.09 5.84] chain 4 8000 120 11 | stored 960009 | remove+reason 0.001 ms | fresh full 2.977 ms | ratio 0.00 | repair 0.000 ms | main
+[prev r2 5.03 5.09 5.84] chain 4 8000 120 11 | stored 960009 | remove+reason 0.000 ms | fresh full 2.899 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[cur r2 5.03 5.09 5.84] chain 4 8000 120 11 | stored 960009 | remove+reason 0.000 ms | fresh full 2.989 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=3 steps=1364/3000 / Some("budget") over=0 steps=3000/3000
+[main r1 5.03 5.09 5.84] svf 500 120 5 41 | stored 60081 | remove+reason 0.274 ms | fresh full 0.187 ms | ratio 1.47 | repair 0.000 ms | main
+[prev r1 5.03 5.09 5.84] svf 500 120 5 41 | stored 60081 | remove+reason 0.271 ms | fresh full 0.189 ms | ratio 1.43 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r1 5.03 5.09 5.84] svf 500 120 5 41 | stored 60081 | remove+reason 0.276 ms | fresh full 0.186 ms | ratio 1.48 | repair 0.000 ms | Some("cost") over=0 steps=0/187
+[main r2 5.03 5.09 5.84] svf 500 120 5 41 | stored 60081 | remove+reason 0.285 ms | fresh full 0.193 ms | ratio 1.48 | repair 0.000 ms | main
+[prev r2 5.03 5.09 5.84] svf 500 120 5 41 | stored 60081 | remove+reason 0.277 ms | fresh full 0.194 ms | ratio 1.43 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[cur r2 5.03 5.09 5.84] svf 500 120 5 41 | stored 60081 | remove+reason 0.282 ms | fresh full 0.195 ms | ratio 1.45 | repair 0.000 ms | Some("cost") over=0 steps=0/187
+[main r1 5.03 5.09 5.84] types 20000 1 280 1000 11 | stored 320003 | remove+reason 1.315 ms | fresh full 0.931 ms | ratio 1.41 | repair 0.000 ms | main
+[prev r1 5.03 5.09 5.84] types 20000 1 280 1000 11 | stored 320003 | remove+reason 0.212 ms | fresh full 0.947 ms | ratio 0.22 | repair 0.076 ms | None over=2 steps=1090/2000
+[cur r1 5.03 5.09 5.84] types 20000 1 280 1000 11 | stored 320003 | remove+reason 0.241 ms | fresh full 1.020 ms | ratio 0.24 | repair 0.089 ms | None over=2 steps=1090/2000
+[main r2 4.71 5.02 5.82] types 20000 1 280 1000 11 | stored 320003 | remove+reason 1.318 ms | fresh full 0.989 ms | ratio 1.33 | repair 0.000 ms | main
+[prev r2 4.71 5.02 5.82] types 20000 1 280 1000 11 | stored 320003 | remove+reason 0.224 ms | fresh full 0.921 ms | ratio 0.24 | repair 0.080 ms | None over=2 steps=1090/2000
+[cur r2 4.71 5.02 5.82] types 20000 1 280 1000 11 | stored 320003 | remove+reason 0.239 ms | fresh full 0.975 ms | ratio 0.25 | repair 0.092 ms | None over=2 steps=1090/2000
+[main r1 4.73 5.02 5.80] types 10 1 4000 120 11 | stored 480023 | remove+reason 2.173 ms | fresh full 1.678 ms | ratio 1.30 | repair 0.000 ms | main
+[prev r1 4.73 5.02 5.80] types 10 1 4000 120 11 | stored 480023 | remove+reason 2.191 ms | fresh full 1.500 ms | ratio 1.46 | repair 0.000 ms | Some("cost") over=0 steps=0/1
+[cur r1 4.73 5.02 5.80] types 10 1 4000 120 11 | stored 480023 | remove+reason 0.280 ms | fresh full 1.482 ms | ratio 0.19 | repair 0.057 ms | None over=2 steps=1090/1500
+[main r2 4.73 5.02 5.80] types 10 1 4000 120 11 | stored 480023 | remove+reason 2.176 ms | fresh full 1.502 ms | ratio 1.45 | repair 0.000 ms | main
+[prev r2 4.73 5.02 5.80] types 10 1 4000 120 11 | stored 480023 | remove+reason 2.203 ms | fresh full 1.514 ms | ratio 1.45 | repair 0.000 ms | Some("cost") over=0 steps=0/1
+[cur r2 4.73 5.02 5.80] types 10 1 4000 120 11 | stored 480023 | remove+reason 0.285 ms | fresh full 1.526 ms | ratio 0.19 | repair 0.058 ms | None over=2 steps=1090/1500
+[main r1 4.73 5.02 5.80] types 10 1 8000 120 11 | stored 960023 | remove+reason 4.438 ms | fresh full 2.916 ms | ratio 1.52 | repair 0.000 ms | main
+[prev r1 4.59 4.99 5.78] types 10 1 8000 120 11 | stored 960023 | remove+reason 4.522 ms | fresh full 2.888 ms | ratio 1.57 | repair 0.000 ms | Some("cost") over=0 steps=0/1
+[cur r1 4.59 4.99 5.78] types 10 1 8000 120 11 | stored 960023 | remove+reason 0.530 ms | fresh full 2.903 ms | ratio 0.18 | repair 0.084 ms | None over=2 steps=1090/3000
+[main r2 4.59 4.99 5.78] types 10 1 8000 120 11 | stored 960023 | remove+reason 4.516 ms | fresh full 2.917 ms | ratio 1.55 | repair 0.000 ms | main
+[prev r2 4.59 4.99 5.78] types 10 1 8000 120 11 | stored 960023 | remove+reason 4.439 ms | fresh full 2.894 ms | ratio 1.53 | repair 0.000 ms | Some("cost") over=0 steps=0/1
+[cur r2 4.59 4.99 5.78] types 10 1 8000 120 11 | stored 960023 | remove+reason 0.539 ms | fresh full 2.885 ms | ratio 0.19 | repair 0.081 ms | None over=2 steps=1090/3000
+[main r1 4.59 4.99 5.78] types 10 1 1500 120 11 | stored 180023 | remove+reason 0.838 ms | fresh full 0.550 ms | ratio 1.52 | repair 0.000 ms | main
+[prev r1 4.59 4.99 5.78] types 10 1 1500 120 11 | stored 180023 | remove+reason 0.826 ms | fresh full 0.556 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/1
+[cur r1 4.59 4.99 5.78] types 10 1 1500 120 11 | stored 180023 | remove+reason 0.832 ms | fresh full 0.542 ms | ratio 1.53 | repair 0.000 ms | Some("cost") over=0 steps=0/562
+[main r2 4.59 4.99 5.78] types 10 1 1500 120 11 | stored 180023 | remove+reason 0.844 ms | fresh full 0.565 ms | ratio 1.49 | repair 0.000 ms | main
+[prev r2 4.94 5.05 5.80] types 10 1 1500 120 11 | stored 180023 | remove+reason 0.839 ms | fresh full 0.578 ms | ratio 1.45 | repair 0.000 ms | Some("cost") over=0 steps=0/1
+[cur r2 4.94 5.05 5.80] types 10 1 1500 120 11 | stored 180023 | remove+reason 0.830 ms | fresh full 0.556 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/562
+
+# The same shapes run first with the sides mislabeled: there 'prev' was the iteration-15 build (a fortieth of the stored closure, nothing for the fixed work) and 'cur' was bf151d7 (min(RDF, 4 x inferred)); kept for the iteration-15 rule's figures.
+ 7:10  up 20 days, 23:21, 2 users, load averages: 5.23 5.04 5.89
+[main r1 5.23 5.04 5.89] svf 2000 120 5 21 | stored 240081 | remove+reason 1.119 ms | fresh full 0.760 ms | ratio 1.47 | repair 0.000 ms | main
+[iteration-15 r1 5.23 5.04 5.89] svf 2000 120 5 21 | stored 240081 | remove+reason 0.103 ms | fresh full 0.762 ms | ratio 0.14 | repair 0.102 ms | None over=6 steps=2519/6002
+[bf151d7 r1 5.23 5.04 5.89] svf 2000 120 5 21 | stored 240081 | remove+reason 1.179 ms | fresh full 0.905 ms | ratio 1.30 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r2 5.23 5.04 5.89] svf 2000 120 5 21 | stored 240081 | remove+reason 1.225 ms | fresh full 0.838 ms | ratio 1.46 | repair 0.000 ms | main
+[iteration-15 r2 5.23 5.04 5.89] svf 2000 120 5 21 | stored 240081 | remove+reason 0.159 ms | fresh full 0.854 ms | ratio 0.19 | repair 0.136 ms | None over=6 steps=2519/6002
+[bf151d7 r2 5.23 5.04 5.89] svf 2000 120 5 21 | stored 240081 | remove+reason 1.342 ms | fresh full 0.900 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r1 5.23 5.04 5.89] svf 4000 120 5 11 | stored 480081 | remove+reason 2.745 ms | fresh full 1.859 ms | ratio 1.48 | repair 0.000 ms | main
+[iteration-15 r1 5.23 5.04 5.89] svf 4000 120 5 11 | stored 480081 | remove+reason 0.409 ms | fresh full 1.824 ms | ratio 0.22 | repair 0.159 ms | None over=6 steps=2519/12002
+[bf151d7 r1 5.23 5.04 5.89] svf 4000 120 5 11 | stored 480081 | remove+reason 2.282 ms | fresh full 1.536 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r2 5.23 5.04 5.89] svf 4000 120 5 11 | stored 480081 | remove+reason 2.376 ms | fresh full 1.542 ms | ratio 1.54 | repair 0.000 ms | main
+[iteration-15 r2 5.23 5.04 5.89] svf 4000 120 5 11 | stored 480081 | remove+reason 0.401 ms | fresh full 1.964 ms | ratio 0.20 | repair 0.168 ms | None over=6 steps=2519/12002
+[bf151d7 r2 5.13 5.02 5.88] svf 4000 120 5 11 | stored 480081 | remove+reason 2.445 ms | fresh full 1.590 ms | ratio 1.54 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r1 5.13 5.02 5.88] svf 8000 120 5 11 | stored 960081 | remove+reason 5.935 ms | fresh full 3.647 ms | ratio 1.63 | repair 0.000 ms | main
+[iteration-15 r1 5.13 5.02 5.88] svf 8000 120 5 11 | stored 960081 | remove+reason 0.880 ms | fresh full 3.938 ms | ratio 0.22 | repair 0.191 ms | None over=6 steps=2519/24002
+[bf151d7 r1 5.13 5.02 5.88] svf 8000 120 5 11 | stored 960081 | remove+reason 5.253 ms | fresh full 3.663 ms | ratio 1.43 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r2 5.13 5.02 5.88] svf 8000 120 5 11 | stored 960081 | remove+reason 5.107 ms | fresh full 3.594 ms | ratio 1.42 | repair 0.000 ms | main
+[iteration-15 r2 5.13 5.02 5.88] svf 8000 120 5 11 | stored 960081 | remove+reason 0.843 ms | fresh full 3.858 ms | ratio 0.22 | repair 0.187 ms | None over=6 steps=2519/24002
+[bf151d7 r2 5.13 5.02 5.88] svf 8000 120 5 11 | stored 960081 | remove+reason 5.577 ms | fresh full 3.784 ms | ratio 1.47 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r1 5.52 5.10 5.91] chain 4 4000 120 11 | stored 480009 | remove+reason 0.001 ms | fresh full 1.964 ms | ratio 0.00 | repair 0.000 ms | main
+[iteration-15 r1 5.52 5.10 5.91] chain 4 4000 120 11 | stored 480009 | remove+reason 0.001 ms | fresh full 1.597 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=27 steps=7072/12001 / None over=3 steps=852/12000 / None over=32 steps=8234/12001 / None over=35 steps=8975/12001
+[bf151d7 r1 5.52 5.10 5.91] chain 4 4000 120 11 | stored 480009 | remove+reason 0.001 ms | fresh full 1.808 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[main r2 5.52 5.10 5.91] chain 4 4000 120 11 | stored 480009 | remove+reason 0.001 ms | fresh full 1.990 ms | ratio 0.00 | repair 0.000 ms | main
+[iteration-15 r2 5.52 5.10 5.91] chain 4 4000 120 11 | stored 480009 | remove+reason 0.001 ms | fresh full 1.951 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=27 steps=7072/12001 / None over=3 steps=852/12000 / None over=32 steps=8234/12001 / None over=35 steps=8975/12001
+[bf151d7 r2 5.52 5.10 5.91] chain 4 4000 120 11 | stored 480009 | remove+reason 0.001 ms | fresh full 1.934 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[main r1 5.52 5.10 5.91] chain 4 8000 120 11 | stored 960009 | remove+reason 0.001 ms | fresh full 3.739 ms | ratio 0.00 | repair 0.000 ms | main
+[iteration-15 r1 5.52 5.10 5.91] chain 4 8000 120 11 | stored 960009 | remove+reason 0.000 ms | fresh full 3.803 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=27 steps=7072/24001 / None over=3 steps=852/24000 / None over=32 steps=8234/24001 / None over=35 steps=8975/24001
+[bf151d7 r1 5.52 5.10 5.91] chain 4 8000 120 11 | stored 960009 | remove+reason 0.001 ms | fresh full 3.835 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[main r2 6.04 5.21 5.94] chain 4 8000 120 11 | stored 960009 | remove+reason 0.002 ms | fresh full 3.767 ms | ratio 0.00 | repair 0.000 ms | main
+[iteration-15 r2 6.04 5.21 5.94] chain 4 8000 120 11 | stored 960009 | remove+reason 0.001 ms | fresh full 3.833 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / None over=27 steps=7072/24001 / None over=3 steps=852/24000 / None over=32 steps=8234/24001 / None over=35 steps=8975/24001
+[bf151d7 r2 6.04 5.21 5.94] chain 4 8000 120 11 | stored 960009 | remove+reason 0.000 ms | fresh full 3.854 ms | ratio 0.00 | repair 0.000 ms | None over=0 steps=0/0 / Some("cost") over=0 steps=0/0 / Some("cost") over=0 steps=0/5
+[main r1 6.04 5.21 5.94] svf 500 120 5 41 | stored 60081 | remove+reason 0.372 ms | fresh full 0.252 ms | ratio 1.47 | repair 0.000 ms | main
+[iteration-15 r1 6.04 5.21 5.94] svf 500 120 5 41 | stored 60081 | remove+reason 0.443 ms | fresh full 0.214 ms | ratio 2.07 | repair 0.089 ms | Some("budget") over=0 steps=1502/1502
+[bf151d7 r1 6.04 5.21 5.94] svf 500 120 5 41 | stored 60081 | remove+reason 0.386 ms | fresh full 0.250 ms | ratio 1.54 | repair 0.000 ms | Some("cost") over=0 steps=0/5
+[main r2 6.04 5.21 5.94] svf 500 120 5 41 | stored 60081 | remove+reason 0.363 ms | fresh full 0.236 ms | ratio 1.54 | repair 0.000 ms | main
+[iteration-15 r2 6.04 5.21 5.94] svf 500 120 5 41 | stored 60081 | remove+reason 0.459 ms | fresh full 0.247 ms | ratio 1.86 | repair 0.087 ms | Some("budget") over=0 steps=1502/1502
+[bf151d7 r2 6.04 5.21 5.94] svf 500 120 5 41 | stored 60081 | remove+reason 0.373 ms | fresh full 0.249 ms | ratio 1.49 | repair 0.000 ms | Some("cost") over=0 steps=0/5

@@ -15,14 +15,15 @@
   an addition before one run, or when the repair's budget cannot hold
   its fixed work and the batch. The budget is a fortieth of the
   closure's RDF triples, or of four times its inferred triples when that
-  is fewer; a closure where that count is under 51,200 (an editor's
-  document, Brick with a building model, a store of mostly base triples)
-  runs every removal in full at once, as on 0.2.3. A repair that spends its
+  is fewer but no fewer than an eighth of its RDF triples; a closure where
+  that count is under 51,200 (an editor's document, Brick with a building
+  model, a store of fewer than 409,600 mostly base triples) runs every
+  removal in full at once, as on 0.2.3. A repair that spends its
   budget gives up before it changes anything, and the full run follows:
-  at most 5% later than without the repair on LUBM-1, LUBM-10, transitive
-  chains and class hierarchies of 70,000 to 340,000 stored triples, and
-  up to 12% on a chain beside tens of thousands of base triples that no
-  rule reads (one thread, indicative,
+  about 5% later at most than without the repair on LUBM-1, LUBM-10,
+  transitive chains, class hierarchies and stores of mostly base triples
+  of 70,000 to 960,000 stored triples, and up to 12% on a chain beside
+  tens of thousands of base triples that no rule reads (one thread, indicative,
   `docs/verification/2026-12-06-removals.md`). On LUBM-10, removing one
   base triple took 0.14 to 0.17 ms instead of a 73 ms full run, and
   undoing a trial (an insert, a run, then the same triple removed) took
@@ -41,7 +42,8 @@
   the repair did (overdeleted, put back, its budget and the steps spent)
   or why the run was a full one. All zero for a run that was a full one
   before the repair could be asked: removals and additions before one
-  run, the first run, after a change of switches or a snapshot loaded.
+  run, the first run, after a change of switches, or after loading a
+  snapshot saved with removals pending.
   For the bench's removal-cost example. `Profile` keeps the fields of
   0.2.3.
 

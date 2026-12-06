@@ -60,8 +60,8 @@ pub struct Profile {
 /// was a full one instead. All zero, with no fallback, for any other run:
 /// one after no removal, and one that was a full run before the repair
 /// could be asked (the first run, after `clear`, after a change of
-/// switches, after loading a snapshot, or after removals and additions
-/// before one run).
+/// switches, after loading a snapshot saved with removals pending, or
+/// after removals and additions before one run).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Deletion {
