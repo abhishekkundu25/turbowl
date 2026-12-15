@@ -22,7 +22,7 @@ use std::sync::Arc;
 use crate::Cancel;
 use crate::cancel::CHECK_EVERY;
 
-/// Above this size, a single sort, filter or merge can outlast a deadline.
+/// On one thread a sort, filter or merge this large can outlast a deadline.
 /// Sort runs of 256K items (2 MiB for pairs), then merge them in pairs.
 pub(super) const LARGE: usize = 1 << 21;
 
@@ -202,6 +202,13 @@ impl Workers {
         items.dedup();
         super::relation::fit(&mut items);
         items
+    }
+
+    /// Keep Rayon's normal sort up to a million items per worker. Cap
+    /// the uninterrupted batch at eight million (64 MiB of pairs), even
+    /// on larger pools. Small batches never need to start the pool.
+    pub(super) fn large(&self, len: usize) -> bool {
+        len >= LARGE && len >= (LARGE / 2) * self.threads().clamp(2, 8)
     }
 
     /// Sort a large cancellable batch. Each run is bounded, including

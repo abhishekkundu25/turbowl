@@ -974,17 +974,13 @@ impl Job<'_> {
 /// no two flipped pairs are equal and there is nothing to deduplicate
 /// ([`Workers::sort_distinct`] checks it in debug builds).
 pub(crate) fn flipped(parts: &[&[Pair]], workers: Option<&Workers>, cancel: Option<&Cancel>) -> Relation<Pair> {
-    if let Some(cancel) = cancel
-        && parts.iter().map(|p| p.len()).sum::<usize>() >= super::parallel::LARGE
-    {
-        return Relation::from_sorted(
-            workers
-                .unwrap_or(&Workers::one())
-                .sort_large(parts, |(s, o)| (o, s), cancel),
-        );
-    }
     let one = Workers::one();
     let workers = workers.unwrap_or(&one);
+    if let Some(cancel) = cancel
+        && workers.large(parts.iter().map(|p| p.len()).sum())
+    {
+        return Relation::from_sorted(workers.sort_large(parts, |(s, o)| (o, s), cancel));
+    }
     let mut pairs = workers.map_parts(parts, |&(s, o)| (o, s));
     workers.sort_distinct(&mut pairs);
     Relation::from_sorted(pairs)
@@ -992,14 +988,15 @@ pub(crate) fn flipped(parts: &[&[Pair]], workers: Option<&Workers>, cancel: Opti
 
 /// The pairs of `batches`, sorted and deduplicated, on `workers` when given.
 fn sorted_batches(batches: Vec<Vec<Pair>>, workers: Option<&Workers>, cancel: Option<&Cancel>) -> Relation<Pair> {
+    let one = Workers::one();
+    let workers = workers.unwrap_or(&one);
     if let Some(cancel) = cancel
-        && batches.iter().map(Vec::len).sum::<usize>() >= super::parallel::LARGE
+        && workers.large(batches.iter().map(Vec::len).sum())
     {
         let parts: Vec<_> = batches.iter().map(Vec::as_slice).collect();
-        return Relation::from_sorted(workers.unwrap_or(&Workers::one()).sort_large(&parts, |p| p, cancel));
+        return Relation::from_sorted(workers.sort_large(&parts, |p| p, cancel));
     }
-    let one = Workers::one();
-    Relation::from_sorted(workers.unwrap_or(&one).sort_dedup_batches(batches))
+    Relation::from_sorted(workers.sort_dedup_batches(batches))
 }
 
 /// What a rule function sees in one round: the store as the last round left
@@ -1189,11 +1186,11 @@ impl<'a> Round<'a> {
 
     /// Sorts and deduplicates `items`, on the workers in a parallel round.
     pub(crate) fn sort_dedup<T: Ord + Copy + Send + Sync + Default>(&self, items: Vec<T>) -> Vec<T> {
+        let one = Workers::one();
+        let workers = if self.parallel { &self.store.workers } else { &one };
         if let Some(cancel) = self.cancel
-            && items.len() >= super::parallel::LARGE
+            && workers.large(items.len())
         {
-            let one = Workers::one();
-            let workers = if self.parallel { &self.store.workers } else { &one };
             workers.sort_large(&[&items], |t| t, cancel)
         } else if self.parallel {
             self.store.workers.sort_dedup(items)

@@ -83,14 +83,12 @@ impl<T: Ord + Copy> Variable<T> {
     where
         T: Send + Sync + Default,
     {
-        let cancel = cancel.filter(|_| {
-            self.recent.len() + self.to_add.iter().map(|r| r.len()).sum::<usize>() >= super::parallel::LARGE
-        });
+        let one = Workers::one();
+        let w = workers.unwrap_or(&one);
+        let cancel = cancel.filter(|_| w.large(self.recent.len() + self.to_add.iter().map(|r| r.len()).sum::<usize>()));
         if workers.is_none() && cancel.is_none() {
             return self.changed();
         }
-        let one = Workers::one();
-        let w = workers.unwrap_or(&one);
         self.end_round(
             |a, b| Relation::from_sorted(w.merge(a.into_vec(), b.into_vec(), cancel)),
             |all| {
