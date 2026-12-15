@@ -21,17 +21,17 @@ pub(super) fn rules(round: &mut Round<'_>, ty: u32, instances: Option<&Variable<
     };
     let types = round.by_subject(ty).map(Variable::all);
     if let Some(svf) = round.by_subject(round.constant(vocab::OWL_SOME_VALUES_FROM.0)) {
-        let restrictions = restrictions(svf, on_property);
+        let restrictions = restrictions(round, svf, on_property);
         cls_svf1(round, ty, &restrictions, instances, types.as_ref());
         let thing = round.constant(vocab::OWL_THING.0);
         cls_svf2(round, ty, thing, &restrictions);
     }
     if let Some(avf) = round.by_subject(round.constant(vocab::OWL_ALL_VALUES_FROM.0)) {
-        let restrictions = restrictions(avf, on_property);
+        let restrictions = restrictions(round, avf, on_property);
         cls_avf(round, ty, &restrictions, instances, types.as_ref());
     }
     if let Some(hv) = round.by_subject(round.constant(vocab::OWL_HAS_VALUE.0)) {
-        let restrictions = restrictions(hv, on_property);
+        let restrictions = restrictions(round, hv, on_property);
         cls_hv1(round, &restrictions, instances);
         cls_hv2(round, ty, &restrictions);
     }
@@ -49,12 +49,17 @@ struct Restriction {
 
 /// The restrictions of `fillers` (`(x, y)` pairs) and `owl:onProperty`,
 /// sorted by property.
-fn restrictions(fillers: &Variable<Pair>, on_property: &Variable<Pair>) -> Vec<Restriction> {
+fn restrictions(round: &Round<'_>, fillers: &Variable<Pair>, on_property: &Variable<Pair>) -> Vec<Restriction> {
     let mut all = Vec::new();
-    join_views(&fillers.stable_view(), &on_property.stable_view(), |x, y, p| {
-        all.push(Restriction { p, new: false, y, x });
-    });
-    join(fillers, on_property, |x, y, p| {
+    join_views(
+        &fillers.stable_view(),
+        &on_property.stable_view(),
+        round.cancel(),
+        |x, y, p| {
+            all.push(Restriction { p, new: false, y, x });
+        },
+    );
+    join(fillers, on_property, round.cancel(), |x, y, p| {
         all.push(Restriction { p, new: true, y, x })
     });
     all.sort_unstable();
@@ -77,9 +82,13 @@ fn fillers(group: &[Restriction], new: bool, only: impl Fn(&Restriction) -> bool
 }
 
 /// Calls `f` with each run of pairs that share a key.
-fn runs(mut pairs: &[Pair], mut f: impl FnMut(u32, &[Pair])) {
+fn runs(cancel: Option<&crate::Cancel>, mut pairs: &[Pair], mut f: impl FnMut(u32, &[Pair])) {
+    let mut stopped = crate::Cancel::periodic(cancel);
     while let Some(&(k, _)) = pairs.first() {
-        let n = pairs.iter().take_while(|t| t.0 == k).count();
+        if stopped() {
+            return;
+        }
+        let n = pairs.len() - crate::engine::gallop(pairs, |t| t.0 == k).len();
         let (run, rest) = pairs.split_at(n);
         f(k, run);
         pairs = rest;
@@ -97,11 +106,15 @@ fn cls_svf1(
     instances: Option<&Variable<Pair>>,
     types: Option<&View<'_, Pair>>,
 ) {
+    let mut stopped = round.periodic();
     let (Some(instances), Some(types)) = (instances, types) else {
         return;
     };
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for (p, group) in by_property(restrictions) {
+        if stopped() {
+            return;
+        }
         let Some(edges) = round.by_object(p) else {
             continue;
         };
@@ -110,20 +123,33 @@ fn cls_svf1(
         if !old.is_empty() {
             let fillers = &old;
             round.split_runs(edges.recent(), |round, chunk, matched: &mut Vec<u32>| {
-                runs(chunk, |v, run| {
+                let mut stopped = round.periodic();
+                runs(round.cancel(), chunk, |v, run| {
                     matched.clear();
                     types.for_each_value(v, |c| matched.extend(range(fillers, c).iter().map(|&(_, x)| x)));
                     for &x in matched.iter() {
                         for &(_, u) in run {
+                            if stopped() {
+                                return;
+                            }
                             round.emit(u, ty, x);
                         }
                     }
                 });
             });
             for &(y, x) in &old {
+                if stopped() {
+                    return;
+                }
                 for &(_, v) in range(instances.recent(), y) {
+                    if stopped() {
+                        return;
+                    }
                     for part in edges.stable() {
                         for &(_, u) in range(part, v) {
+                            if stopped() {
+                                return;
+                            }
                             round.emit(u, ty, x);
                         }
                     }
@@ -131,10 +157,19 @@ fn cls_svf1(
             }
         }
         for &(y, x) in &new {
+            if stopped() {
+                return;
+            }
             for part in instances.parts() {
                 for &(_, v) in range(part, y) {
+                    if stopped() {
+                        return;
+                    }
                     for p_part in edges.parts() {
                         for &(_, u) in range(p_part, v) {
+                            if stopped() {
+                                return;
+                            }
                             round.emit(u, ty, x);
                         }
                     }
@@ -148,8 +183,12 @@ fn cls_svf1(
 /// → `u rdf:type x`. The subjects of p's recent pairs, or of all of them for
 /// a new restriction. `thing` is `owl:Thing`.
 fn cls_svf2(round: &mut Round<'_>, ty: u32, thing: u32, restrictions: &[Restriction]) {
+    let mut stopped = round.periodic();
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for (p, group) in by_property(restrictions) {
+        if stopped() {
+            return;
+        }
         fillers(group, false, |r| r.y == thing, &mut old);
         fillers(group, true, |r| r.y == thing, &mut new);
         if old.is_empty() && new.is_empty() {
@@ -159,8 +198,11 @@ fn cls_svf2(round: &mut Round<'_>, ty: u32, thing: u32, restrictions: &[Restrict
             continue;
         };
         let mut subjects = |part: &[Pair], xs: &[Pair]| {
-            runs(part, |u, _| {
+            runs(round.cancel(), part, |u, _| {
                 for &(_, x) in xs {
+                    if stopped() {
+                        return;
+                    }
                     round.emit(u, ty, x);
                 }
             });
@@ -185,8 +227,12 @@ fn cls_avf(
     instances: Option<&Variable<Pair>>,
     types: Option<&View<'_, Pair>>,
 ) {
+    let mut stopped = round.periodic();
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for (p, group) in by_property(restrictions) {
+        if stopped() {
+            return;
+        }
         let Some(edges) = round.by_subject(p) else {
             continue;
         };
@@ -200,19 +246,37 @@ fn cls_avf(
         classes(true, &mut new);
         if let Some(instances) = instances {
             for &(x, y) in &old {
+                if stopped() {
+                    return;
+                }
                 for &(_, u) in range(instances.recent(), x) {
+                    if stopped() {
+                        return;
+                    }
                     for part in edges.stable() {
                         for &(_, v) in range(part, u) {
+                            if stopped() {
+                                return;
+                            }
                             round.emit(v, ty, y);
                         }
                     }
                 }
             }
             for &(x, y) in &new {
+                if stopped() {
+                    return;
+                }
                 for part in instances.parts() {
                     for &(_, u) in range(part, x) {
+                        if stopped() {
+                            return;
+                        }
                         for p_part in edges.parts() {
                             for &(_, v) in range(p_part, u) {
+                                if stopped() {
+                                    return;
+                                }
                                 round.emit(v, ty, y);
                             }
                         }
@@ -225,11 +289,15 @@ fn cls_avf(
         {
             let targets = &old;
             round.split_runs(edges.recent(), |round, chunk, matched: &mut Vec<u32>| {
-                runs(chunk, |u, run| {
+                let mut stopped = round.periodic();
+                runs(round.cancel(), chunk, |u, run| {
                     matched.clear();
                     types.for_each_value(u, |c| matched.extend(range(targets, c).iter().map(|&(_, y)| y)));
                     for &y in matched.iter() {
                         for &(_, v) in run {
+                            if stopped() {
+                                return;
+                            }
                             round.emit(v, ty, y);
                         }
                     }
@@ -242,16 +310,26 @@ fn cls_avf(
 /// cls-hv1: `x owl:hasValue y`, `x owl:onProperty p`, `u rdf:type x` →
 /// `u p y`. The recent instances of x, or all of them for a new restriction.
 fn cls_hv1(round: &mut Round<'_>, restrictions: &[Restriction], instances: Option<&Variable<Pair>>) {
+    let mut stopped = round.periodic();
     let Some(instances) = instances else { return };
     for r in restrictions {
+        if stopped() {
+            return;
+        }
         if r.new {
             for part in instances.parts() {
                 for &(_, u) in range(part, r.x) {
+                    if stopped() {
+                        return;
+                    }
                     round.emit(u, r.p, r.y);
                 }
             }
         } else {
             for &(_, u) in range(instances.recent(), r.x) {
+                if stopped() {
+                    return;
+                }
                 round.emit(u, r.p, r.y);
             }
         }
@@ -263,8 +341,12 @@ fn cls_hv1(round: &mut Round<'_>, restrictions: &[Restriction], instances: Optio
 /// values; all of p's pairs for a new restriction. Reading p by subject
 /// spares an object index of p, which cls-hv1 makes large.
 fn cls_hv2(round: &mut Round<'_>, ty: u32, restrictions: &[Restriction]) {
+    let mut stopped = round.periodic();
     let (mut old, mut new) = (Vec::new(), Vec::new());
     for (p, group) in by_property(restrictions) {
+        if stopped() {
+            return;
+        }
         let Some(edges) = round.by_subject(p) else {
             continue;
         };
@@ -272,7 +354,13 @@ fn cls_hv2(round: &mut Round<'_>, ty: u32, restrictions: &[Restriction]) {
         fillers(group, true, |_| true, &mut new);
         let mut matches = |part: &[Pair], values: &[Pair]| {
             for &(u, v) in part {
+                if stopped() {
+                    return;
+                }
                 for &(_, x) in range(values, v) {
+                    if stopped() {
+                        return;
+                    }
                     round.emit(u, ty, x);
                 }
             }

@@ -122,7 +122,7 @@ fn variable_remap_moves_rewritten_tuples_to_the_delta() {
         let (from, to) = (rng.below(20), rng.below(20));
         let f = |x: u32| if x == from { to } else { x };
         let g = |(a, b): (u32, u32)| (f(a), f(b));
-        var.remap(g);
+        var.remap(g, None).unwrap();
         while var.changed() {}
         let expected = set(seen.iter().map(|&t| g(t)));
         assert_eq!(set(var.all().iter()), expected);
@@ -165,7 +165,7 @@ fn store_transitive(round: &mut Round<'_>, p: u32) {
     let (Some(so), Some(os)) = (round.by_subject(p), round.by_object(p)) else {
         return;
     };
-    join(os, so, |_y, x, z| round.emit(x, p, z));
+    join(os, so, None, |_y, x, z| round.emit(x, p, z));
 }
 
 #[test]
@@ -257,9 +257,9 @@ fn three_relation_join_matches_naive() {
             if !changed && round > batches {
                 break;
             }
-            join(&r_by_b, &s_by_b, |_b, a, c| buffer.push((c, a)));
+            join(&r_by_b, &s_by_b, None, |_b, a, c| buffer.push((c, a)));
             rs_by_c.insert(Relation::from_vec(std::mem::take(&mut buffer)));
-            join(&rs_by_c, &t_by_c, |_c, a, d| buffer.push((a, d)));
+            join(&rs_by_c, &t_by_c, None, |_c, a, d| buffer.push((a, d)));
             out.insert(Relation::from_vec(std::mem::take(&mut buffer)));
         }
         let mut expected = BTreeSet::new();
@@ -387,7 +387,7 @@ fn store_linear_closure(round: &mut Round<'_>, path: u32, edge: u32) {
     let (Some(path_os), Some(edge_so)) = (round.by_object(path), round.by_subject(edge)) else {
         return;
     };
-    join(path_os, edge_so, |_y, x, z| round.emit(x, path, z));
+    join(path_os, edge_so, None, |_y, x, z| round.emit(x, path, z));
 }
 
 /// The ticket's benchmark: transitive closure over 100,000 chain edges,
@@ -810,16 +810,21 @@ fn parallel_helpers_match_one_thread() {
         let mut other = rng.pairs(n, 5_000);
         other.sort_unstable();
         other.dedup();
-        let union = one.merge(sorted.clone(), other.clone());
-        assert_eq!(four.merge(sorted.clone(), other.clone()), union, "seed {seed}");
+        let handle = crate::Cancel::new();
+        let union = one.merge(sorted.clone(), other.clone(), None);
+        for cancel in [None, Some(&handle)] {
+            assert_eq!(four.merge(sorted.clone(), other.clone(), cancel), union, "seed {seed}");
+        }
         assert_eq!(
             union,
             set(sorted.iter().chain(&other).copied())
                 .into_iter()
                 .collect::<Vec<_>>()
         );
-        let absent = one.absent(sorted.clone(), &other);
-        assert_eq!(four.absent(sorted.clone(), &other), absent, "seed {seed}");
+        let absent = one.absent(sorted.clone(), &other, None);
+        for cancel in [None, Some(&handle)] {
+            assert_eq!(four.absent(sorted.clone(), &other, cancel), absent, "seed {seed}");
+        }
         let known = set(other.iter().copied());
         assert_eq!(
             absent,
@@ -986,7 +991,7 @@ fn an_index_sorted_in_place_matches_the_deduplicated_sort() {
         assert_eq!(four.sort_dedup(flip), before, "n {n}");
         assert_eq!(before.len(), n, "the flip of distinct pairs is distinct");
         for w in std::iter::once(None).chain(workers.iter().map(Some)) {
-            let index = store::flipped(&parts, w);
+            let index = store::flipped(&parts, w, None);
             assert_eq!(&index[..], &before[..], "n {n}, {w:?}");
             assert!(parallel::strictly_increasing(&index), "n {n}, {w:?}");
             assert_eq!(index.bytes(), n * size_of::<Pair>(), "n {n}, {w:?}: capacity is length");
@@ -995,7 +1000,7 @@ fn an_index_sorted_in_place_matches_the_deduplicated_sort() {
         let recent: &[Pair] = so.recent();
         let expected = one.sort_dedup(recent.iter().map(|&(s, o)| (o, s)).collect());
         for w in workers.iter().map(Some) {
-            let index = store::flipped(&[recent], w);
+            let index = store::flipped(&[recent], w, None);
             assert_eq!(&index[..], &expected[..], "n {n}, {w:?}");
             assert_eq!(index.bytes(), size_of_val(recent), "n {n}, {w:?}");
         }
@@ -1121,4 +1126,130 @@ fn a_removal_gives_back_its_room() {
         "{stable} + {recent} bytes for {} pairs",
         var.len()
     );
+}
+
+#[test]
+fn a_cancel_inside_one_join_key_stops_the_product() {
+    let cancel = crate::Cancel::new();
+    let pairs: Vec<_> = (0..1000).map(|x| (0, x)).collect();
+    let mut emitted = 0;
+    join_slices(&pairs, &pairs, Some(&cancel), &mut |_, _, _| {
+        emitted += 1;
+        if emitted == 1 {
+            cancel.cancel();
+        }
+    });
+    assert!((1..pairs.len() * pairs.len()).contains(&emitted));
+}
+
+#[test]
+fn a_cancel_inside_a_split_skips_the_remaining_chunks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for workers in [Workers::one(), Workers::exactly(2)] {
+        let mut store = Store::new();
+        store.set_workers(workers);
+        let cancel = crate::Cancel::new();
+        let seen = AtomicUsize::new(0);
+        let n = 8 * PARALLEL_FROM;
+        store.extend((0..n as u32).map(|i| (i, 1, 0)));
+        let result = store.run_until(Some(&cancel), |round| {
+            let pairs = round.by_subject(1).unwrap().recent();
+            round.split(pairs, |_, chunk, _: &mut ()| {
+                seen.fetch_add(chunk.len(), Ordering::Relaxed);
+                cancel.cancel();
+            });
+        });
+        assert!(result.is_none());
+        assert!((1..n).contains(&seen.into_inner()));
+    }
+}
+
+#[test]
+fn a_deadline_keeps_parallel_rounds_and_steps() {
+    let mut store = Store::new();
+    store.set_workers(Workers::exactly(2).every_round());
+    store.insert(0, 1, 2);
+    let caller = std::thread::current().id();
+    let cancel = crate::Cancel::with_check(move || {
+        assert_eq!(std::thread::current().id(), caller);
+        false
+    });
+    let rounds = store.run_until(Some(&cancel), |round| {
+        assert!(round.is_parallel());
+        round.tasks(&mut [(), ()], |round, ()| {
+            assert!(!round.stopped());
+            round.emit(2, 1, 3);
+        });
+    });
+    assert_eq!(rounds, Some(2));
+    assert_eq!(store.engaged(), 5);
+}
+
+#[test]
+fn a_table_is_closed_only_if_the_step_added_nothing_else() {
+    let mut store = Store::new();
+    store.set_workers(Workers::exactly(2).every_round());
+    store.extend([(1, 0, 2), (2, 0, 3)]);
+    let rounds = store.run(|round| {
+        let first = round.number() == 1;
+        assert_eq!(round.closed(0), round.number() == 3);
+        if round.closed(0) {
+            assert!(round.store().contains(1, 0, 4));
+            return;
+        }
+        round.tasks(&mut [true, false], |round, close| {
+            if *close {
+                round.close(0, round.by_subject(0).unwrap());
+            } else if first {
+                // The edge and the closure arrive in the same step.
+                round.emit(3, 0, 4);
+            }
+        });
+    });
+    assert_eq!(rounds, 3);
+    assert_eq!(store.len(), 6);
+    store.insert(4, 0, 5);
+    store.run(|round| {
+        if !round.closed(0) {
+            round.close(0, round.by_subject(0).unwrap());
+        }
+    });
+    assert!(store.contains(1, 0, 5));
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+fn a_deadline_can_trip_while_workers_are_busy() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let started = Arc::new(AtomicBool::new(false));
+    let seen = started.clone();
+    let caller = std::thread::current().id();
+    let cancel = crate::Cancel::with_check(move || {
+        assert_eq!(std::thread::current().id(), caller);
+        seen.load(Ordering::Relaxed)
+    });
+    let mut store = Store::new();
+    store.set_workers(Workers::exactly(2).every_round());
+    store.insert(0, 1, 2);
+    let result = store.run_until(Some(&cancel), |round| {
+        round.tasks(&mut [(), ()], |round, ()| {
+            assert_ne!(std::thread::current().id(), caller);
+            started.store(true, Ordering::Relaxed);
+            let start = Instant::now();
+            while !round.stopped() {
+                assert!(start.elapsed().as_secs() < 2, "caller did not poll while waiting");
+                std::thread::yield_now();
+            }
+        });
+    });
+    assert!(result.is_none() && cancel.is_cancelled());
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+#[should_panic(expected = "original worker failure")]
+fn a_deadline_preserves_a_worker_panic() {
+    let cancel = crate::Cancel::with_check(|| false);
+    Workers::exactly(2).checking(Some(&cancel), |_| panic!("original worker failure"));
 }

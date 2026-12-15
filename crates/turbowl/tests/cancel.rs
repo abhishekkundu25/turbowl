@@ -9,7 +9,7 @@ use oxrdf::{NamedNode, Triple};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use turbowl::{Cancel, Diagnostic, Error, Format, Reasoner, Switches, profile};
+use turbowl::{Cancel, Diagnostic, Error, Format, Reasoner, Switches, Threads, profile};
 
 const PREFIXES: &str = "@prefix ex: <http://example.org/> .
     @prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
@@ -76,9 +76,9 @@ fn cancel_at_every_check(switches: Switches, base: &[&str], prepare: impl Fn() -
     let full = (full.reason(), sorted(&full));
     let mut r = prepare();
     let uncancelled = (r.reason(), state(&r));
-    for k in checks() {
+    for k in 0.. {
         let mut r = prepare();
-        match r.reason_cancellable(&profile::cancel_after(k)) {
+        match r.reason_cancellable(&callback_after(k)) {
             Err(Error::Cancelled) => {
                 assert_eq!(r.triples().count(), 0, "check {k}: no partial closure");
                 assert!(r.diagnostics().is_empty(), "check {k}: no partial diagnostics");
@@ -252,6 +252,172 @@ fn a_repaired_run_cancelled_at_any_check_keeps_nothing() {
     }
 }
 
+fn chain(n: usize, cyclic: bool) -> String {
+    let mut text = String::from("ex:p a owl:TransitiveProperty .\n");
+    for i in 0..n {
+        text.push_str(&format!("ex:n{i} ex:p ex:n{} .\n", i + 1));
+    }
+    if cyclic {
+        text.push_str(&format!("ex:n{n} ex:p ex:n0 ."));
+    }
+    text
+}
+
+// Comparing snapshots checks every stored pair in both indexes without
+// allocating two RDF triples for each of the 32 million pairs.
+fn snapshot(r: &Reasoner) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    r.write_snapshot(&mut bytes).unwrap();
+    bytes
+}
+
+fn assert_retry(r: &mut Reasoner, fresh: &Reasoner, expected: turbowl::Summary) {
+    assert_eq!(r.triples().count(), 0);
+    assert!(r.diagnostics().is_empty());
+    assert!(matches!(r.explainer(), Err(Error::NotReasoned)));
+    assert_eq!(r.reason(), expected);
+    assert_eq!(r.diagnostics(), fresh.diagnostics());
+    assert!(snapshot(r) == snapshot(fresh), "the retry must reproduce both indexes");
+}
+
+/// The first offset lands in closure. Later offsets exercise the large
+/// step and the time formerly spent closing the same table in round five.
+/// One thread keeps that last window open on faster machines.
+#[test]
+fn a_cancel_during_transitive_closure_stops_within_50_ms() {
+    let text = chain(8_000, false);
+    let mut fresh = Reasoner::new();
+    load(&mut fresh, &text);
+    let expected = fresh.reason_cancellable(&Cancel::new()).unwrap();
+    assert_eq!(expected.base + expected.inferred, 32_004_003);
+    for (ms, threads, deadline) in [
+        (25, Threads::ALL, false),
+        (300, Threads::ALL, true),
+        (600, Threads::ONE, false),
+        (900, Threads::ONE, true),
+    ] {
+        let mut r = Reasoner::new();
+        r.set_threads(threads);
+        load(&mut r, &text);
+        let after = Duration::from_millis(ms);
+        let late = if deadline {
+            let until = Instant::now() + after;
+            let cancel = Cancel::with_check(move || Instant::now() >= until);
+            assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+            until.elapsed()
+        } else {
+            let cancel = Cancel::new();
+            std::thread::scope(|s| {
+                let tripped = s.spawn(|| {
+                    std::thread::sleep(after);
+                    let now = Instant::now();
+                    cancel.cancel();
+                    now
+                });
+                let result = r.reason_cancellable(&cancel);
+                let returned = Instant::now();
+                assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+                returned.duration_since(tripped.join().unwrap())
+            })
+        };
+        eprintln!("transitive chain at {ms} ms, delay {late:?}");
+        assert!(late <= Duration::from_millis(50), "at {ms} ms, {late:?} late");
+        assert_retry(&mut r, &fresh, expected);
+    }
+}
+
+/// Sweep every caller check, including the ones between blocks inside
+/// each operation. Restore the same loaded base each time.
+fn retry_at_each_callback(text: &str) {
+    let mut fresh = Reasoner::new();
+    fresh.set_threads(Threads::ONE);
+    load(&mut fresh, text);
+    let input = snapshot(&fresh);
+    let expected = fresh.reason();
+    for k in 0.. {
+        let mut r = Reasoner::from_snapshot_bytes(&input).unwrap();
+        r.set_threads(Threads::ONE);
+        match r.reason_cancellable(&callback_after(k)) {
+            Err(Error::Cancelled) => assert_retry(&mut r, &fresh, expected),
+            Ok(summary) => {
+                assert_eq!(summary, expected);
+                assert!(snapshot(&r) == snapshot(&fresh));
+                break;
+            }
+            Err(e) => panic!("check {k}: {e}"),
+        }
+    }
+}
+
+#[test]
+fn retries_inside_acyclic_and_cyclic_closures() {
+    for cyclic in [false, true] {
+        retry_at_each_callback(&chain(320, cyclic));
+    }
+}
+
+#[test]
+fn retries_inside_one_join_key_and_a_split() {
+    // 260 by 260 through one middle class. A property domain then
+    // splits a separate table just past the 65,536-item boundary.
+    let mut text = String::new();
+    for i in 0..260 {
+        text.push_str(&format!(
+            "ex:a{i} rdfs:subClassOf ex:M . ex:M rdfs:subClassOf ex:b{i} .\n"
+        ));
+    }
+    retry_at_each_callback(&text);
+    let mut text = String::from("ex:p rdfs:domain ex:C .\n");
+    for i in 0..65_537 {
+        text.push_str(&format!("ex:x{i} ex:p ex:y .\n"));
+    }
+    retry_at_each_callback(&text);
+}
+
+#[test]
+fn retries_inside_diagnostic_expansion() {
+    let mut text = String::from("ex:x owl:differentFrom ex:x .\n");
+    for i in 1..80 {
+        text.push_str(&format!("ex:x owl:sameAs ex:y{i} .\n"));
+    }
+    let mut r = Reasoner::new();
+    load(&mut r, &text);
+    assert!(r.reason().diagnostics > 4096);
+    retry_at_each_callback(&text);
+}
+
+/// A subclass chain closes by joins. Stop during the run, then compare
+/// every triple of the next run with a fresh run.
+#[test]
+fn a_cancel_during_subclass_joins_leaves_the_next_run_exact() {
+    let mut text = String::new();
+    for i in 0..700 {
+        text.push_str(&format!("ex:C{i} rdfs:subClassOf ex:C{} .\n", i + 1));
+    }
+    for i in 0..100 {
+        text.push_str(&format!("ex:x{i} a ex:C0 .\n"));
+    }
+    let mut r = Reasoner::new();
+    load(&mut r, &text);
+    let mut fresh = Reasoner::new();
+    load(&mut fresh, &text);
+    let start = Instant::now();
+    let expected = fresh.reason();
+    let whole = start.elapsed();
+    let start = Instant::now();
+    let deadline = start + whole / 10;
+    let cancel = Cancel::with_check(move || Instant::now() >= deadline);
+    assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+    let elapsed = start.elapsed();
+    eprintln!("subclass chain, stopped in {elapsed:?} of {whole:?}");
+    assert!(elapsed < whole / 2, "stopped in {elapsed:?} of {whole:?}");
+    assert_eq!(r.triples().count(), 0);
+    assert!(r.diagnostics().is_empty());
+    assert_eq!(r.reason(), expected);
+    assert!(r.triples().eq(fresh.triples()));
+    assert_eq!(r.diagnostics(), fresh.diagnostics());
+}
+
 /// A run cancelled from another thread stops within its longest round and
 /// step, plus 10 ms for the thread to be scheduled.
 #[test]
@@ -269,7 +435,7 @@ fn a_cancel_from_another_thread_stops_the_run_within_a_round() {
     let start = Instant::now();
     r.reason();
     let whole = start.elapsed();
-    // Between two checks: a round, then the step that applies its output.
+    // The former upper bound: a round, then the step that applies its output.
     let profile = r.profile();
     let most = |ns: &mut dyn Iterator<Item = u64>| ns.max().unwrap_or(0);
     let longest = Duration::from_nanos(
@@ -554,6 +720,7 @@ fn rows(range: std::ops::Range<usize>) -> Vec<Triple> {
 /// row two triples, take a while to record and expand.
 fn tracked_run(removal: bool, track: bool) -> Reasoner {
     let mut r = Reasoner::new();
+    r.set_threads(Threads::ONE);
     load(&mut r, "ex:p rdfs:domain ex:C . ex:o owl:sameAs ex:o2 .");
     r.insert(rows(0..40_000).iter().map(Triple::as_ref));
     r.reason();
@@ -564,6 +731,13 @@ fn tracked_run(removal: bool, track: bool) -> Reasoner {
         r.insert(rows(40_000..80_000).iter().map(Triple::as_ref));
     }
     r
+}
+
+/// Unlike the thread-independent chaos counter, include fine checks
+/// made by the caller inside a serial task.
+fn callback_after(k: usize) -> Cancel {
+    let calls = AtomicUsize::new(0);
+    Cancel::with_check(move || calls.fetch_add(1, Ordering::Relaxed) >= k)
 }
 
 /// The checks the run of `r` makes, none of which cancels it.
@@ -643,7 +817,7 @@ fn a_cancel_while_a_tracked_run_records_its_changes_cancels_it() {
         );
         for k in last..=tracked {
             let mut r = tracked_run(removal, true);
-            let result = r.reason_cancellable(&profile::cancel_after(k));
+            let result = r.reason_cancellable(&callback_after(k));
             let changes = r.last_changes().map(|c| c.added().len() + c.removed().len());
             if k < tracked {
                 assert!(matches!(result, Err(Error::Cancelled)), "removal {removal}, check {k}");
@@ -661,8 +835,24 @@ fn a_cancel_while_a_tracked_run_records_its_changes_cancels_it() {
 #[test]
 fn a_tracked_run_checks_while_it_records_on_the_thread_that_reasons() {
     for removal in [true, false] {
-        let untracked = checks_made(tracked_run(removal, false));
-        for threads in [turbowl::Threads::ONE, turbowl::Threads::ALL] {
+        // Waiting for workers can add deadline polls to either run.
+        // Compare the schedule-independent checks for recording instead.
+        let untracked = (0..)
+            .find(|&k| {
+                tracked_run(removal, false)
+                    .reason_cancellable(&profile::cancel_after(k))
+                    .is_ok()
+            })
+            .unwrap();
+        for threads in [Threads::ONE, Threads::ALL] {
+            let mut stopped = tracked_run(removal, true);
+            stopped.set_threads(threads);
+            assert!(matches!(
+                stopped.reason_cancellable(&profile::cancel_after(untracked)),
+                Err(Error::Cancelled)
+            ));
+            assert!(stopped.last_changes().is_none());
+
             let mut r = tracked_run(removal, true);
             r.set_threads(threads);
             let seen: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
@@ -674,11 +864,7 @@ fn a_tracked_run_checks_while_it_records_on_the_thread_that_reasons() {
             r.reason_cancellable(&cancel).unwrap();
             assert!(r.last_changes().is_some(), "removal {removal}: known");
             let seen = seen.lock().unwrap();
-            assert!(
-                seen.len() > untracked,
-                "removal {removal}, {threads:?}: {} checks tracked, {untracked} untracked",
-                seen.len()
-            );
+            assert!(!seen.is_empty());
             let me = std::thread::current().id();
             assert!(
                 seen.iter().all(|&id| id == me),
@@ -686,4 +872,63 @@ fn a_tracked_run_checks_while_it_records_on_the_thread_that_reasons() {
             );
         }
     }
+}
+
+#[test]
+fn a_deadline_is_not_called_per_join_key() {
+    let mut r = Reasoner::new();
+    r.set_threads(Threads::ONE);
+    load(&mut r, "ex:p a owl:FunctionalProperty .");
+    r.insert(rows(0..200_000).iter().map(Triple::as_ref));
+    let calls = checks_made(r);
+    assert!(calls < 200, "{calls} calls for 200,000 keys");
+}
+
+#[test]
+fn a_deadline_stops_one_large_cardinality_product() {
+    let mut text = String::from(
+        "ex:x a ex:R . ex:R owl:onProperty ex:p ; owl:maxCardinality \"1\"^^<http://www.w3.org/2001/XMLSchema#nonNegativeInteger> .\n",
+    );
+    for i in 0..10_000 {
+        text.push_str(&format!("ex:x ex:p ex:n{i} .\n"));
+    }
+    let mut r = Reasoner::with_switches(Switches::complete());
+    load(&mut r, &text);
+    let deadline = Instant::now() + Duration::from_millis(20);
+    let cancel = Cancel::with_check(move || Instant::now() >= deadline);
+    assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+    assert!(
+        deadline.elapsed() < Duration::from_millis(50),
+        "{:?} late",
+        deadline.elapsed()
+    );
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+fn a_deadline_stops_a_parallel_step_from_a_rayon_worker() {
+    let run = || {
+        assert!(rayon::current_thread_index().is_some());
+        let mut r = Reasoner::new();
+        r.set_threads(Threads::ALL);
+        load(&mut r, &chain(8_000, false));
+        let caller = std::thread::current().id();
+        let until = Instant::now() + Duration::from_millis(300);
+        let cancel = Cancel::with_check(move || {
+            assert_eq!(std::thread::current().id(), caller);
+            Instant::now() >= until
+        });
+        assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+        let late = until.elapsed();
+        eprintln!("Rayon deadline delay {late:?}");
+        assert!(late <= Duration::from_millis(50), "{late:?} late");
+        assert_eq!(r.triples().count(), 0);
+        assert!(r.diagnostics().is_empty());
+    };
+    rayon::join(run, || ());
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap()
+        .install(run);
 }

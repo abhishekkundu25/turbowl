@@ -278,8 +278,9 @@ cancel = turbowl.Cancel()                       # cancel.cancel() from any threa
 r.reason(cancel=cancel)                         # raises turbowl.CancelledError
 ```
 
-- A run checks the handle before each round, and a search between its
-  steps. In Python, Ctrl+C stops both and raises `KeyboardInterrupt`.
+- A run checks the handle during closure, joins, step phases and diagnostic
+  expansion. A search checks between steps. In Python, Ctrl+C stops both
+  and raises `KeyboardInterrupt`.
 - A cancelled run keeps no partial result, and the next run is a full
   one. A cancelled search keeps the explainer's indexes.
 - `reason()` is unchanged: it runs the same path without a handle.
@@ -398,8 +399,6 @@ These are open issues. Each links to its report.
 - Memory grows with the square of a transitive chain's length. A chain of
   8,000 links, about 350 KB of input, peaks at about 1.2 GB
   ([#4](https://github.com/abhishekkundu25/turbowl/issues/4)). There is no limit on a run's output yet ([#7](https://github.com/abhishekkundu25/turbowl/issues/7)).
-- Cancellation is checked only between rounds, so one long round runs to
-  its end ([#5](https://github.com/abhishekkundu25/turbowl/issues/5)).
 - Explaining a triple over a long transitive chain is slow: across 500
   links, 17.8 s and 4.5 GB ([#6](https://github.com/abhishekkundu25/turbowl/issues/6)).
 - Whether to store transitive closures compactly is undecided

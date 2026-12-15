@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Cancellation can stop a run inside a round.** A run checks its
+  handle during transitive closure and joins, between chunks of work
+  and step phases, inside large sorts and while expanding diagnostics.
+  A deadline given through `Cancel::with_check` keeps the configured
+  thread count. A caller on a Rayon worker can still check its deadline
+  during parallel work. A table already closed by the last round is skipped
+  when no other rule added a new pair and no ids moved. As before, a
+  cancelled run keeps the base and the next run starts from it
+  ([#5](https://github.com/abhishekkundu25/turbowl/issues/5)).
+
 ## 0.2.4 — 2026-12-06
 
 ### Changed

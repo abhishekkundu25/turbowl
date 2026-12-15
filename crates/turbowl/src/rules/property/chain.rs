@@ -61,6 +61,7 @@ pub(crate) const FACTS: &[[TermId; 3]] = &[];
 
 /// One round of prp-spo2.
 pub(crate) fn rules(round: &mut Round<'_>, _cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let (Some(axioms), Some(first), Some(rest)) = (
         round.by_subject(round.constant(vocab::OWL_PROPERTY_CHAIN_AXIOM.0)),
         round.by_subject(round.constant(vocab::RDF_FIRST.0)),
@@ -73,6 +74,9 @@ pub(crate) fn rules(round: &mut Round<'_>, _cx: &mut Context<'_>) {
     let mut chains = Chains::new(first, rest, nil, nil_is_a_cell);
     for (part, recent) in tagged(axioms) {
         for &(p, head) in part {
+            if stopped() {
+                return;
+            }
             chains.axiom(round, p, head, recent);
         }
     }
@@ -153,7 +157,10 @@ impl<'a> Chains<'a> {
     }
 
     fn axiom(&mut self, round: &mut Round<'a>, p: u32, head: u32, recent: bool) {
-        self.read_list(head);
+        self.read_list(head, round.cancel());
+        if round.stopped() {
+            return;
+        }
         if !self.info[0].live {
             return;
         }
@@ -168,6 +175,9 @@ impl<'a> Chains<'a> {
         }
         let (properties, chains) = (std::mem::take(&mut self.properties), std::mem::take(&mut self.chains));
         for (range, new) in &chains {
+            if round.stopped() {
+                return;
+            }
             self.chain(round, p, &properties[range.clone()], *new);
         }
         (self.properties, self.chains) = (properties, chains);
@@ -180,7 +190,8 @@ impl<'a> Chains<'a> {
     }
 
     /// Reads the cells reachable from `head` and marks the live ones.
-    fn read_list(&mut self, head: u32) {
+    fn read_list(&mut self, head: u32, cancel: Option<&crate::Cancel>) {
+        let mut stopped = crate::Cancel::periodic(cancel);
         self.cells.clear();
         self.index.clear();
         self.info.clear();
@@ -190,12 +201,18 @@ impl<'a> Chains<'a> {
         self.index.insert(head, 0);
         let mut i = 0;
         while i < self.cells.len() {
+            if stopped() {
+                return;
+            }
             let cell = self.cells[i];
             let f = self.firsts.len();
             values(self.first, cell, &mut self.firsts);
             let r = self.rests.len();
             values(self.rest, cell, &mut self.rests);
             for k in r..self.rests.len() {
+                if stopped() {
+                    return;
+                }
                 let tail = self.rests[k].0;
                 if self.continues(tail) && !self.index.contains_key(&tail) {
                     self.index.insert(tail, self.cells.len());
@@ -213,6 +230,9 @@ impl<'a> Chains<'a> {
         while changed {
             changed = false;
             for i in 0..self.cells.len() {
+                if stopped() {
+                    return;
+                }
                 let cell = &self.info[i];
                 if cell.live || cell.firsts.is_empty() {
                     continue;
@@ -265,6 +285,7 @@ impl<'a> Chains<'a> {
 
     /// Derives `u p w` for the chain `qs`, semi-naively unless `full`.
     fn chain(&mut self, round: &mut Round<'a>, p: u32, qs: &[u32], full: bool) {
+        let mut stopped = round.periodic();
         let n = qs.len();
         // The subject index of each property, and the object index of all
         // but the last (asked for every round, so that each is built).
@@ -272,6 +293,9 @@ impl<'a> Chains<'a> {
         let mut os: Vec<Option<&'a Variable<Pair>>> = Vec::with_capacity(n);
         let mut missing = false;
         for (j, &q) in qs.iter().enumerate() {
+            if stopped() {
+                return;
+            }
             match round.by_subject(q) {
                 Some(table) => so.push(table),
                 None => missing = true,
@@ -299,6 +323,9 @@ impl<'a> Chains<'a> {
             return;
         }
         for i in 0..n {
+            if stopped() {
+                return;
+            }
             let recent = so[i].recent();
             if recent.is_empty() {
                 continue;
@@ -312,11 +339,14 @@ impl<'a> Chains<'a> {
                 if self.a.is_empty() {
                     break;
                 }
-                extend(&self.a, table.stable().iter().map(|b| &b[..]), &mut self.b);
+                extend(round, &self.a, table.stable().iter().map(|b| &b[..]), &mut self.b);
                 std::mem::swap(&mut self.a, &mut self.b);
             }
             if i == 0 {
                 for &(w, u) in &self.a {
+                    if stopped() {
+                        return;
+                    }
                     round.emit(u, p, w);
                 }
                 continue;
@@ -324,6 +354,9 @@ impl<'a> Chains<'a> {
             // Left: (x_(i-1), x_n), extended on the object indexes (all of
             // each) to (x_0, x_n).
             for pair in &mut self.a {
+                if stopped() {
+                    return;
+                }
                 *pair = (pair.1, pair.0);
             }
             self.a.sort_unstable();
@@ -332,10 +365,13 @@ impl<'a> Chains<'a> {
                     break;
                 }
                 let table = table.expect("checked above");
-                extend(&self.a, table.parts(), &mut self.b);
+                extend(round, &self.a, table.parts(), &mut self.b);
                 std::mem::swap(&mut self.a, &mut self.b);
             }
             for &(u, w) in &self.a {
+                if stopped() {
+                    return;
+                }
                 round.emit(u, p, w);
             }
         }
@@ -343,6 +379,7 @@ impl<'a> Chains<'a> {
 
     /// Derives `u p w` for the whole chain whose subject indexes are `so`.
     fn full(&mut self, round: &mut Round<'a>, p: u32, so: &[&'a Variable<Pair>]) {
+        let mut stopped = round.periodic();
         self.a.clear();
         for part in so[0].parts() {
             self.a.extend(part.iter().map(|&(s, o)| (o, s)));
@@ -352,10 +389,13 @@ impl<'a> Chains<'a> {
             if self.a.is_empty() {
                 return;
             }
-            extend(&self.a, table.parts(), &mut self.b);
+            extend(round, &self.a, table.parts(), &mut self.b);
             std::mem::swap(&mut self.a, &mut self.b);
         }
         for &(w, u) in &self.a {
+            if stopped() {
+                return;
+            }
             round.emit(u, p, w);
         }
     }
@@ -365,6 +405,7 @@ impl<'a> Chains<'a> {
     /// pairs `(u, w)` the list from that cell to `rdf:nil` joins, to a
     /// fixpoint. Runs only in a round where one of its inputs is new.
     fn naive(&mut self, round: &mut Round<'a>, p: u32, recent: bool) {
+        let mut stopped = round.periodic();
         let store = round.store();
         let table = |q: u32| store.table(q).map(|t| t.by_subject());
         let new = recent
@@ -383,6 +424,9 @@ impl<'a> Chains<'a> {
         while changed {
             changed = false;
             for c in 0..self.cells.len() {
+                if stopped() {
+                    return;
+                }
                 let info = self.info[c].clone();
                 if !info.live {
                     continue;
@@ -393,6 +437,9 @@ impl<'a> Chains<'a> {
                         continue;
                     };
                     for r in info.rests.clone() {
+                        if stopped() {
+                            return;
+                        }
                         let tail = self.rests[r].0;
                         if tail == self.nil {
                             for part in q.parts() {
@@ -412,7 +459,12 @@ impl<'a> Chains<'a> {
                             self.a.extend(part.iter().map(|&(u, x)| (x, u)));
                         }
                         self.a.sort_unstable();
-                        join_slices(&self.a, &joined[next], &mut |_, u, w| found.push((u, w)));
+                        join_slices(&self.a, &joined[next], round.cancel(), &mut |_, u, w| {
+                            found.push((u, w))
+                        });
+                        if round.stopped() {
+                            return;
+                        }
                     }
                 }
                 found.sort_unstable();
@@ -424,6 +476,9 @@ impl<'a> Chains<'a> {
             }
         }
         for &(u, w) in &joined[0] {
+            if stopped() {
+                return;
+            }
             round.emit(u, p, w);
         }
     }
@@ -432,10 +487,16 @@ impl<'a> Chains<'a> {
 /// Joins the sorted, duplicate-free frontier `from` (`(key, carried)`)
 /// with each sorted part of a relation (`(key, next)`) into `into`, as
 /// sorted, duplicate-free `(next, carried)` pairs.
-fn extend<'p>(from: &[Pair], parts: impl IntoIterator<Item = &'p [Pair]>, into: &mut Vec<Pair>) {
+fn extend<'p>(round: &Round<'_>, from: &[Pair], parts: impl IntoIterator<Item = &'p [Pair]>, into: &mut Vec<Pair>) {
     into.clear();
     for part in parts {
-        join_slices(from, part, &mut |_, carried, next| into.push((next, carried)));
+        join_slices(from, part, round.cancel(), &mut |_, carried, next| {
+            into.push((next, carried))
+        });
+    }
+    if round.stopped() {
+        into.clear();
+        return;
     }
     into.sort_unstable();
     into.dedup();

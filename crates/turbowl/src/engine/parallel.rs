@@ -19,6 +19,13 @@ use rayon::prelude::*;
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use std::sync::Arc;
 
+use crate::Cancel;
+use crate::cancel::CHECK_EVERY;
+
+/// On one thread a sort, filter or merge this large can outlast a deadline.
+/// Sort runs of 256K items (2 MiB for pairs), then merge them in pairs.
+pub(super) const LARGE: usize = 1 << 21;
+
 /// The smallest round that runs in parallel, in tuples: the round's delta
 /// for the rules, its output for the step. Below it, handing work to
 /// threads costs more than it saves. Measured by
@@ -197,6 +204,60 @@ impl Workers {
         items
     }
 
+    /// Keep Rayon's normal sort up to a million items per worker. Cap
+    /// the uninterrupted batch at eight million (64 MiB of pairs), even
+    /// on larger pools. Small batches never need to start the pool.
+    pub(super) fn large(&self, len: usize) -> bool {
+        len >= LARGE && len >= (LARGE / 2) * self.threads().clamp(2, 8)
+    }
+
+    /// Sort a large cancellable batch. Each run is bounded, including
+    /// when every tuple has the same key. A stop discards the whole step.
+    pub(super) fn sort_large<T: Ord + Copy + Send + Sync + Default>(
+        &self,
+        parts: &[&[T]],
+        map: impl Fn(T) -> T + Send + Sync,
+        cancel: &Cancel,
+    ) -> Vec<T> {
+        let mut runs: Vec<_> = parts
+            .iter()
+            .flat_map(|p| p.chunks(4 * CHECK_EVERY))
+            .map(|chunk| (chunk, Vec::new()))
+            .collect();
+        self.checking(Some(cancel), |flag| {
+            let cancel = flag.unwrap();
+            self.for_each(&mut runs, |(chunk, sorted)| {
+                if cancel.checkpoint() {
+                    return;
+                }
+                sorted.extend(chunk.iter().copied().map(&map));
+                sorted.sort_unstable();
+                sorted.dedup();
+            });
+            let mut sorted: Vec<_> = runs.into_iter().map(|(_, run)| run).collect();
+            while sorted.len() > 1 {
+                if cancel.checkpoint() {
+                    return Vec::new();
+                }
+                let mut pairs: Vec<_> = sorted.chunks_mut(2).collect();
+                self.for_each(&mut pairs, |pair| {
+                    if let [a, b] = &mut **pair {
+                        // Already ordered runs only need a copy. Other large
+                        // runs can split even the last merge across the pool.
+                        if a.last() < b.first() || b.last() < a.first() {
+                            *a = merge_slices(a, b, Some(cancel));
+                            *b = Vec::new();
+                        } else {
+                            *a = self.merge(std::mem::take(a), std::mem::take(b), Some(cancel));
+                        }
+                    }
+                });
+                sorted = sorted.into_iter().step_by(2).collect();
+            }
+            sorted.pop().unwrap_or_default()
+        })
+    }
+
     /// The items of `parts`, each mapped by `f`, one part after another in
     /// one vector of exactly their length. With threads and many items,
     /// each part is mapped in chunks side by side, straight into the
@@ -261,10 +322,21 @@ impl Workers {
 
     /// The union of two sorted, duplicate-free vectors. With threads and
     /// many items, cut into ranges merged side by side.
-    pub(crate) fn merge<T: Ord + Copy + Send + Sync + Default>(&self, a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    pub(crate) fn merge<T: Ord + Copy + Send + Sync + Default>(
+        &self,
+        a: Vec<T>,
+        b: Vec<T>,
+        cancel: Option<&Cancel>,
+    ) -> Vec<T> {
+        if cancel.is_some_and(Cancel::poll) {
+            return Vec::new();
+        }
         #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
         if self.threaded() && a.len() + b.len() >= 4 * GRAIN {
-            return self.install(|| parallel_merge(&a, &b, self.threads()));
+            return self.install(|| parallel_merge(&a, &b, self.threads(), cancel));
+        }
+        if cancel.is_some() {
+            return merge_slices(&a, &b, cancel);
         }
         super::relation::Relation::from_sorted(a)
             .merge(super::relation::Relation::from_sorted(b))
@@ -273,16 +345,92 @@ impl Workers {
 
     /// The items of sorted `fresh` that sorted `known` does not hold. With
     /// threads and many items, `fresh` is filtered in chunks side by side.
-    pub(crate) fn absent<T: Ord + Copy + Send + Sync + Default>(&self, fresh: Vec<T>, known: &[T]) -> Vec<T> {
+    pub(crate) fn absent<T: Ord + Copy + Send + Sync + Default>(
+        &self,
+        fresh: Vec<T>,
+        known: &[T],
+        cancel: Option<&Cancel>,
+    ) -> Vec<T> {
         #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
         if self.threaded() && fresh.len() >= 4 * GRAIN {
             return self.install(|| {
                 let size = fresh.len().div_ceil(4 * self.threads()).max(GRAIN);
-                let kept: Vec<Vec<T>> = fresh.par_chunks(size).map(|chunk| absent_from(chunk, known)).collect();
+                let size = if cancel.is_some() { size.min(CHECK_EVERY) } else { size };
+                let kept: Vec<Vec<T>> = fresh
+                    .par_chunks(size)
+                    .map(|chunk| {
+                        if cancel.is_some_and(Cancel::poll) {
+                            Vec::new()
+                        } else {
+                            absent_from(chunk, known)
+                        }
+                    })
+                    .collect();
+                if cancel.is_some_and(Cancel::poll) {
+                    return Vec::new();
+                }
                 concat(kept)
             });
         }
+        if let Some(cancel) = cancel {
+            let mut out = Vec::with_capacity(fresh.len());
+            for chunk in fresh.chunks(CHECK_EVERY) {
+                if cancel.poll() {
+                    return Vec::new();
+                }
+                out.extend(absent_from(chunk, known));
+            }
+            return out;
+        }
         absent_from(&fresh, known)
+    }
+
+    /// Keep polling a caller's deadline while rayon runs the work. Nested
+    /// splits already have the flag alone. A caller inside rayon cannot
+    /// yield to the work it must poll, or block the pool that must run it.
+    pub(crate) fn checking<'scope, R: Send + 'scope>(
+        &self,
+        cancel: Option<&crate::Cancel>,
+        work: impl FnOnce(Option<&crate::Cancel>) -> R + Send + 'scope,
+    ) -> R {
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if self.threaded()
+            && let Some(handle) = cancel.filter(|c| c.has_check())
+        {
+            use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+            use std::time::Duration;
+            let flag = handle.worker();
+            let (tx, rx) = sync_channel(1);
+            let run = |s: &rayon::Scope<'scope>| {
+                s.spawn(move |_| {
+                    let _ = tx.send(work(Some(&flag)));
+                });
+                loop {
+                    match rx.recv_timeout(Duration::from_millis(2)) {
+                        Ok(value) => return Some(value),
+                        Err(RecvTimeoutError::Timeout) => {
+                            handle.check();
+                        }
+                        // Leave the scope to propagate the worker's panic.
+                        Err(RecvTimeoutError::Disconnected) => return None,
+                    }
+                }
+            };
+            return match &self.pool {
+                Pool::Own(pool) => pool.in_place_scope(run),
+                // Every worker in the caller's pool might be reasoning.
+                // Share one independent pool across such calls, with the
+                // same Rayon defaults as Threads::ALL.
+                Pool::Global if rayon::current_thread_index().is_some() => {
+                    static NESTED: std::sync::LazyLock<rayon::ThreadPool> =
+                        std::sync::LazyLock::new(|| rayon::ThreadPoolBuilder::new().build().expect("a thread pool"));
+                    NESTED.in_place_scope(run)
+                }
+                _ => rayon::in_place_scope(run),
+            }
+            .expect("a worker returns a result or panics");
+        }
+        work(cancel)
     }
 
     /// Calls `f` on every item, the items spread over the threads.
@@ -296,7 +444,7 @@ impl Workers {
 
     /// `f` of each chunk of `items` ([`Workers::chunk`]), in order.
     pub(crate) fn chunks<T: Sync, R: Send>(&self, items: &[T], f: impl Fn(&[T]) -> R + Sync + Send) -> Vec<R> {
-        self.chunks_by(items, |_, _| false, f)
+        self.chunks_by(items, self.chunk(items.len()), |_, _| false, f)
     }
 
     /// [`Workers::chunks`], with no cut between two neighbours that `same`
@@ -304,10 +452,10 @@ impl Workers {
     pub(crate) fn chunks_by<T: Sync, R: Send>(
         &self,
         items: &[T],
+        size: usize,
         same: impl Fn(&T, &T) -> bool,
         f: impl Fn(&[T]) -> R + Sync + Send,
     ) -> Vec<R> {
-        let size = self.chunk(items.len());
         let mut cuts = vec![0];
         let mut at = size;
         while at < items.len() {
@@ -392,7 +540,12 @@ fn concat<T: Copy + Send + Sync + Default>(parts: Vec<Vec<T>>) -> Vec<T> {
 /// by side: `a` is cut evenly, and `b` where each cut's value falls, so an
 /// item in both lands in one piece.
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(a: &[T], b: &[T], threads: usize) -> Vec<T> {
+fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(
+    a: &[T],
+    b: &[T],
+    threads: usize,
+    cancel: Option<&Cancel>,
+) -> Vec<T> {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let pieces = (4 * threads).clamp(1, long.len().div_ceil(GRAIN));
     let mut cuts: Vec<(usize, usize)> = (0..=pieces)
@@ -411,16 +564,26 @@ fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(a: &[T], b: &[T], threa
     cuts.dedup();
     let merged: Vec<Vec<T>> = cuts
         .par_windows(2)
-        .map(|w| merge_slices(&long[w[0].0..w[1].0], &short[w[0].1..w[1].1]))
+        .map(|w| merge_slices(&long[w[0].0..w[1].0], &short[w[0].1..w[1].1], cancel))
         .collect();
+    if cancel.is_some_and(Cancel::poll) {
+        return Vec::new();
+    }
     concat(merged)
 }
 
 /// The union of two sorted, duplicate-free slices.
-#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-fn merge_slices<T: Ord + Copy>(mut a: &[T], mut b: &[T]) -> Vec<T> {
+fn merge_slices<'a, T: Ord + Copy>(mut a: &'a [T], mut b: &'a [T], cancel: Option<&Cancel>) -> Vec<T> {
+    let mut stopped = Cancel::periodic(cancel);
     let mut out = Vec::with_capacity(a.len() + b.len());
-    while let (Some(&x), Some(&y)) = (a.first(), b.first()) {
+    if a.first().zip(b.last()).is_some_and(|(x, y)| y < x) {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let disjoint = a.last().zip(b.first()).is_some_and(|(x, y)| x < y);
+    while !disjoint && let (Some(&x), Some(&y)) = (a.first(), b.first()) {
+        if stopped() {
+            return Vec::new();
+        }
         match x.cmp(&y) {
             std::cmp::Ordering::Less => {
                 out.push(x);
@@ -437,7 +600,11 @@ fn merge_slices<T: Ord + Copy>(mut a: &[T], mut b: &[T]) -> Vec<T> {
             }
         }
     }
-    out.extend_from_slice(a);
-    out.extend_from_slice(b);
+    for chunk in a.chunks(CHECK_EVERY).chain(b.chunks(CHECK_EVERY)) {
+        if cancel.is_some_and(Cancel::checkpoint) {
+            return Vec::new();
+        }
+        out.extend_from_slice(chunk);
+    }
     out
 }

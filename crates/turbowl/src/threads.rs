@@ -13,8 +13,10 @@ use crate::engine::Workers;
 /// the order of every read are the same whatever the setting.
 ///
 /// The threads are rayon's global pool, whose size `RAYON_NUM_THREADS`
-/// sets. Without the `parallel` feature, and on WebAssembly, every setting
-/// runs on one thread.
+/// sets. A deadline checked from a Rayon worker uses a separate shared
+/// pool with the same defaults so the caller can keep polling. Without
+/// the `parallel` feature, and on WebAssembly, every setting runs on one
+/// thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Threads {
     /// `None` for every core.

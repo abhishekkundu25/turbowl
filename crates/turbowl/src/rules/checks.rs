@@ -73,6 +73,7 @@ pub(crate) const FACTS: &[[TermId; 3]] = &[];
 
 /// One round of the checks.
 pub(crate) fn rules(round: &mut Round<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     // Every object index is asked for before any rule returns early, so
     // that all the missing ones are built for the next round together.
     let types = round.by_object(round.constant(vocab::RDF_TYPE.0));
@@ -84,12 +85,15 @@ pub(crate) fn rules(round: &mut Round<'_>, cx: &mut Context<'_>) {
     negative_assertions(round, cx);
     let Some(types) = types else { return };
     if let Some(axioms) = disjoint {
-        class_pairs(types, axioms, |c1, c2, x| cx.report("cax-dw", &[x, c1, c2]));
+        class_pairs(round, types, axioms, |c1, c2, x| cx.report("cax-dw", &[x, c1, c2]));
     }
     if let Some(axioms) = complement {
-        class_pairs(types, axioms, |c1, c2, x| cx.report("cls-com", &[c1, c2, x]));
+        class_pairs(round, types, axioms, |c1, c2, x| cx.report("cls-com", &[c1, c2, x]));
     }
     for &(_, x) in with_key(types.recent(), round.constant(vocab::OWL_NOTHING.0)) {
+        if stopped() {
+            return;
+        }
         cx.report("cls-nothing2", &[x]);
     }
     asymmetric(round, types, cx);
@@ -118,12 +122,27 @@ fn with_key(pairs: &[Pair], key: u32) -> &[Pair] {
 ///
 /// The axioms are schema: reading the earlier ones each round costs their
 /// number, not the data's.
-fn class_pairs(types: &Variable<Pair>, axioms: &Variable<Pair>, mut found: impl FnMut(u32, u32, u32)) {
+fn class_pairs(
+    round: &Round<'_>,
+    types: &Variable<Pair>,
+    axioms: &Variable<Pair>,
+    mut found: impl FnMut(u32, u32, u32),
+) {
+    let mut stopped = round.periodic();
     let individual = |t: &Pair| t.1;
     for &(c2, c1) in axioms.recent().iter() {
+        if stopped() {
+            return;
+        }
         for a in types.parts() {
             for b in types.parts() {
-                common(with_key(a, c1), with_key(b, c2), individual, |(_, x)| found(c1, c2, x));
+                common(
+                    round.cancel(),
+                    with_key(a, c1),
+                    with_key(b, c2),
+                    individual,
+                    |(_, x)| found(c1, c2, x),
+                );
             }
         }
     }
@@ -133,16 +152,23 @@ fn class_pairs(types: &Variable<Pair>, axioms: &Variable<Pair>, mut found: impl 
     }
     for part in axioms.stable() {
         for &(c2, c1) in part.iter() {
+            if stopped() {
+                return;
+            }
             let r1 = with_key(recent, c1);
             if !r1.is_empty() {
                 for b in types.parts() {
-                    common(r1, with_key(b, c2), individual, |(_, x)| found(c1, c2, x));
+                    common(round.cancel(), r1, with_key(b, c2), individual, |(_, x)| {
+                        found(c1, c2, x)
+                    });
                 }
             }
             let r2 = with_key(recent, c2);
             if !r2.is_empty() {
                 for a in types.stable() {
-                    common(with_key(a, c1), r2, individual, |(_, x)| found(c1, c2, x));
+                    common(round.cancel(), with_key(a, c1), r2, individual, |(_, x)| {
+                        found(c1, c2, x)
+                    });
                 }
             }
         }
@@ -151,8 +177,18 @@ fn class_pairs(types: &Variable<Pair>, axioms: &Variable<Pair>, mut found: impl 
 
 /// Calls `f(pair)` with each pair of `a` whose key some pair of `b` has.
 /// Both are sorted by `key` without repeats; the merge gallops over gaps.
-fn common<K: Ord>(mut a: &[Pair], mut b: &[Pair], key: impl Fn(&Pair) -> K, mut f: impl FnMut(Pair)) {
+fn common<K: Ord>(
+    cancel: Option<&crate::Cancel>,
+    mut a: &[Pair],
+    mut b: &[Pair],
+    key: impl Fn(&Pair) -> K,
+    mut f: impl FnMut(Pair),
+) {
+    let mut stopped = crate::Cancel::periodic(cancel);
     while let (Some(x), Some(y)) = (a.first(), b.first()) {
+        if stopped() {
+            return;
+        }
         let (kx, ky) = (key(x), key(y));
         match kx.cmp(&ky) {
             std::cmp::Ordering::Less => a = gallop(a, |t| key(t) < ky),
@@ -169,11 +205,11 @@ fn common<K: Ord>(mut a: &[Pair], mut b: &[Pair], key: impl Fn(&Pair) -> K, mut 
 /// Calls `f(x, y)` for each pair both tables hold that this round can find:
 /// every pair when `whole` (a recent axiom), otherwise each table's recent
 /// part with the other table (recent with recent once).
-fn intersect(a: &Variable<Pair>, b: &Variable<Pair>, whole: bool, mut f: impl FnMut(u32, u32)) {
+fn intersect(round: &Round<'_>, a: &Variable<Pair>, b: &Variable<Pair>, whole: bool, mut f: impl FnMut(u32, u32)) {
     if whole {
         for pa in a.parts() {
             for pb in b.parts() {
-                common(pa, pb, |&t| t, |(x, y)| f(x, y));
+                common(round.cancel(), pa, pb, |&t| t, |(x, y)| f(x, y));
             }
         }
         return;
@@ -181,12 +217,12 @@ fn intersect(a: &Variable<Pair>, b: &Variable<Pair>, whole: bool, mut f: impl Fn
     let (ra, rb) = (a.recent(), b.recent());
     if !ra.is_empty() {
         for pb in b.parts() {
-            common(ra, pb, |&t| t, |(x, y)| f(x, y));
+            common(round.cancel(), ra, pb, |&t| t, |(x, y)| f(x, y));
         }
     }
     if !rb.is_empty() {
         for pa in a.stable() {
-            common(pa, rb, |&t| t, |(x, y)| f(x, y));
+            common(round.cancel(), pa, rb, |&t| t, |(x, y)| f(x, y));
         }
     }
 }
@@ -197,6 +233,7 @@ fn intersect(a: &Variable<Pair>, b: &Variable<Pair>, whole: bool, mut f: impl Fn
 /// The axioms are schema: reading the earlier ones each round costs their
 /// number, not the data's.
 fn property_disjoint(round: &Round<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let Some(axioms) = round.by_subject(round.constant(vocab::OWL_PROPERTY_DISJOINT_WITH.0)) else {
         return;
     };
@@ -204,8 +241,11 @@ fn property_disjoint(round: &Round<'_>, cx: &mut Context<'_>) {
     let parts = axioms.stable().iter().map(|p| (&p[..], false));
     for (part, whole) in parts.chain([(&axioms.recent()[..], true)]) {
         for &(p1, p2) in part {
+            if stopped() {
+                return;
+            }
             let Some((t1, t2)) = tables(p1, p2) else { continue };
-            intersect(t1, t2, whole, |x, y| cx.report("prp-pdw", &[p1, p2, x, y]));
+            intersect(round, t1, t2, whole, |x, y| cx.report("prp-pdw", &[p1, p2, x, y]));
         }
     }
 }
@@ -217,16 +257,22 @@ fn property_disjoint(round: &Round<'_>, cx: &mut Context<'_>) {
 /// meets one. With `trivial` on, every recent `x owl:differentFrom x`
 /// meets eq-ref's `x owl:sameAs x`.
 fn different(round: &Round<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let Some(different) = round.by_subject(round.constant(vocab::OWL_DIFFERENT_FROM.0)) else {
         return;
     };
     if cx.switches.is_on(Switch::Trivial) {
-        for &(x, y) in different.recent().iter().filter(|(x, y)| x == y) {
-            cx.report("eq-diff1", &[x, y]);
+        for &(x, y) in different.recent().iter() {
+            if stopped() {
+                return;
+            }
+            if x == y {
+                cx.report("eq-diff1", &[x, y]);
+            }
         }
     }
     if let Some(same) = round.by_subject(round.constant(vocab::OWL_SAME_AS.0)) {
-        intersect(different, same, false, |x, y| cx.report("eq-diff1", &[x, y]));
+        intersect(round, different, same, false, |x, y| cx.report("eq-diff1", &[x, y]));
     }
 }
 
@@ -238,6 +284,7 @@ fn different(round: &Round<'_>, cx: &mut Context<'_>) {
 /// in all of `p`'s table, an earlier one in its recent part. The
 /// assertions are read each round, as prp-pdw's axioms are.
 fn negative_assertions(round: &Round<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let table = |iri: TermId| round.by_subject(round.constant(iri.0));
     let (Some(sources), Some(properties)) = (
         table(vocab::OWL_SOURCE_INDIVIDUAL),
@@ -255,10 +302,19 @@ fn negative_assertions(round: &Round<'_>, cx: &mut Context<'_>) {
         let parts = sources.stable().iter().map(|p| (&p[..], false));
         for (part, recent) in parts.chain([(&sources.recent()[..], true)]) {
             for &(x, i1) in part {
-                all_properties.for_each_value(x, |p| {
-                    let Some(facts) = round.by_subject(p) else { return };
+                if stopped() {
+                    return;
+                }
+                for p in all_properties.values(x) {
+                    if stopped() {
+                        return;
+                    }
+                    let Some(facts) = round.by_subject(p) else { continue };
                     let recent = recent || properties.recent().contains(&(x, p));
-                    all_targets.for_each_value(x, |i2| {
+                    for i2 in all_targets.values(x) {
+                        if stopped() {
+                            return;
+                        }
                         let found = if recent || targets.recent().contains(&(x, i2)) {
                             facts.contains(&(i1, i2))
                         } else {
@@ -267,8 +323,8 @@ fn negative_assertions(round: &Round<'_>, cx: &mut Context<'_>) {
                         if found {
                             cx.report(code, &[i1, p, i2]);
                         }
-                    });
-                });
+                    }
+                }
             }
         }
     }
@@ -284,14 +340,21 @@ fn properties_of<'a>(
     class: TermId,
     mut f: impl FnMut(u32, &'a Variable<Pair>, bool),
 ) {
+    let mut stopped = round.periodic();
     let class = TermId(round.constant(class.0));
     for &(_, p) in with_key(types.recent(), class.0) {
+        if stopped() {
+            return;
+        }
         if let Some(table) = round.by_subject(p) {
             f(p, table, true);
         }
     }
     for part in types.stable() {
         for &(_, p) in with_key(part, class.0) {
+            if stopped() {
+                return;
+            }
             if let Some(table) = round.by_subject(p).filter(|t| !t.recent().is_empty()) {
                 f(p, table, false);
             }
@@ -303,10 +366,14 @@ fn properties_of<'a>(
 /// (p, x, y). A recent pair `(x, y)` whose reverse is held is the last
 /// premise of two findings, (p, x, y) and (p, y, x).
 fn asymmetric(round: &Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     properties_of(round, types, vocab::OWL_ASYMMETRIC_PROPERTY, |p, table, whole| {
         if whole {
             for part in table.parts() {
                 for &(x, y) in part {
+                    if stopped() {
+                        return;
+                    }
                     if table.contains(&(y, x)) {
                         cx.report("prp-asyp", &[p, x, y]);
                     }
@@ -314,6 +381,9 @@ fn asymmetric(round: &Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>) {
             }
         } else {
             for &(x, y) in table.recent().iter() {
+                if stopped() {
+                    return;
+                }
                 if table.contains(&(y, x)) {
                     cx.report("prp-asyp", &[p, x, y]);
                     if x != y {
@@ -327,9 +397,13 @@ fn asymmetric(round: &Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>) {
 
 /// prp-irp: `p rdf:type owl:IrreflexiveProperty`, `x p x` gives (p, x).
 fn irreflexive(round: &Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     properties_of(round, types, vocab::OWL_IRREFLEXIVE_PROPERTY, |p, table, whole| {
         let mut check = |part: &[Pair]| {
             for &(x, y) in part {
+                if stopped() {
+                    return;
+                }
                 if x == y {
                     cx.report("prp-irp", &[p, x]);
                 }
@@ -347,6 +421,7 @@ fn irreflexive(round: &Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>) 
 /// head` (both constants, read through the round), each with whether one
 /// of its two triples is recent.
 fn axioms(round: &Round<'_>, types: &Variable<Pair>, class: TermId, predicate: TermId) -> Vec<(u32, u32, bool)> {
+    let mut stopped = round.periodic();
     let class = round.constant(class.0);
     let Some(heads) = round.by_subject(round.constant(predicate.0)) else {
         return Vec::new();
@@ -356,6 +431,9 @@ fn axioms(round: &Round<'_>, types: &Variable<Pair>, class: TermId, predicate: T
     let parts = types.stable().iter().map(|p| (&p[..], false));
     for (part, recent) in parts.chain([(&types.recent()[..], true)]) {
         for &(_, x) in with_key(part, class) {
+            if stopped() {
+                return Vec::new();
+            }
             all.for_each_value(x, |head| {
                 out.push((x, head, recent || heads.recent().contains(&(x, head))));
             });
@@ -374,6 +452,7 @@ fn axioms(round: &Round<'_>, types: &Variable<Pair>, class: TermId, predicate: T
 /// `owl:sameAs` itself (eq-ref), so a term at two positions of a changed
 /// list gives (x, z, z).
 fn all_different(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let same = round.by_subject(round.constant(vocab::OWL_SAME_AS.0));
     let reflexive = cx.switches.is_on(Switch::Trivial);
     if same.is_none() && !reflexive {
@@ -386,12 +465,20 @@ fn all_different(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists<'_>, c
         ("eq-diff3", vocab::OWL_DISTINCT_MEMBERS),
     ] {
         for (x, head, recent) in axioms(round, types, vocab::OWL_ALL_DIFFERENT, predicate) {
+            if stopped() {
+                return;
+            }
             if !recent && lists.touched.is_empty() && recent_same.is_empty() {
                 continue;
             }
-            let list = lists.read(head);
+            let Some(list) = lists.read(head, round.cancel()) else {
+                return;
+            };
             if recent || list.touched {
                 for a in list.terms() {
+                    if stopped() {
+                        return;
+                    }
                     all_same.for_each_value(a, |b| {
                         if list.ordered(a, b) {
                             cx.report(code, &[x, a, b]);
@@ -403,6 +490,9 @@ fn all_different(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists<'_>, c
                 }
             } else {
                 for &(a, b) in recent_same {
+                    if stopped() {
+                        return;
+                    }
                     if list.ordered(a, b) {
                         cx.report(code, &[x, a, b]);
                     }
@@ -419,18 +509,27 @@ fn all_different(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists<'_>, c
 /// instances of its classes, an unchanged one with the recent ones; each
 /// such instance's classes in the list are then read by subject.
 fn all_disjoint_classes(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let Some(by_subject) = round.by_subject(round.constant(vocab::RDF_TYPE.0)) else {
         return;
     };
     let by_subject = by_subject.all();
     for (_, head, recent) in axioms(round, types, vocab::OWL_ALL_DISJOINT_CLASSES, vocab::OWL_MEMBERS) {
+        if stopped() {
+            return;
+        }
         if !recent && lists.touched.is_empty() && types.recent().is_empty() {
             continue;
         }
-        let list = lists.read(head);
+        let Some(list) = lists.read(head, round.cancel()) else {
+            return;
+        };
         let whole = recent || list.touched;
         let mut individuals = Vec::new();
         for c in list.terms() {
+            if stopped() {
+                return;
+            }
             if whole {
                 for part in types.parts() {
                     individuals.extend(with_key(part, c).iter().map(|t| t.1));
@@ -443,6 +542,9 @@ fn all_disjoint_classes(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists
         individuals.dedup();
         let mut classes = Vec::new();
         for z in individuals {
+            if stopped() {
+                return;
+            }
             classes.clear();
             by_subject.for_each_value(z, |c| {
                 if list.contains(c) {
@@ -451,6 +553,9 @@ fn all_disjoint_classes(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists
             });
             for &ci in &classes {
                 for &cj in &classes {
+                    if stopped() {
+                        return;
+                    }
                     if list.ordered(ci, cj) {
                         cx.report("cax-adc", &[z, ci, cj]);
                     }
@@ -466,15 +571,24 @@ fn all_disjoint_classes(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists
 /// the object (as prp-pdw names them). Each ordered pair of the list's
 /// properties intersects their tables, whole for a changed list.
 fn all_disjoint_properties(round: &Round<'_>, types: &Variable<Pair>, lists: &Lists<'_>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     for (_, head, recent) in axioms(round, types, vocab::OWL_ALL_DISJOINT_PROPERTIES, vocab::OWL_MEMBERS) {
-        let list = lists.read(head);
+        if stopped() {
+            return;
+        }
+        let Some(list) = lists.read(head, round.cancel()) else {
+            return;
+        };
         let whole = recent || list.touched;
         let tables: Vec<(u32, &Variable<Pair>)> =
             list.terms().filter_map(|p| Some((p, round.by_subject(p)?))).collect();
         for &(pi, ti) in &tables {
             for &(pj, tj) in &tables {
+                if stopped() {
+                    return;
+                }
                 if list.ordered(pi, pj) {
-                    intersect(ti, tj, whole, |u, v| cx.report("prp-adp", &[pi, pj, u, v]));
+                    intersect(round, ti, tj, whole, |u, v| cx.report("prp-adp", &[pi, pj, u, v]));
                 }
             }
         }
@@ -501,6 +615,7 @@ fn all_disjoint_properties(round: &Round<'_>, types: &Variable<Pair>, lists: &Li
 /// missing it is asked for, and the round after, its pairs are all recent
 /// and the rule reads `p`'s recent pairs from it, so none is missed.
 fn max_zero(round: &mut Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>) {
+    let mut stopped = round.periodic();
     let zero = oxrdf::LiteralRef::new_typed_literal("0", oxrdf::vocab::xsd::NON_NEGATIVE_INTEGER);
     let Some(zero) = cx.terms.get_term(zero.into(), DocId(0)) else {
         return;
@@ -516,37 +631,51 @@ fn max_zero(round: &mut Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>)
     // (x, p, c, whole): c is `u32::MAX` for cls-maxc1.
     let mut restrictions = Vec::new();
     let mut with_property = |x: u32, recent: bool, c: u32, c_recent: bool| {
-        on_property.all().for_each_value(x, |p| {
+        if stopped() {
+            return false;
+        }
+        for p in on_property.all().values(x) {
+            if stopped() {
+                return false;
+            }
             let whole = moved || recent || c_recent || on_property.recent().contains(&(x, p));
             restrictions.push((x, p, c, whole));
-        });
+        }
+        true
     };
     if let Some(table) = round.by_subject(constant(round, vocab::OWL_MAX_CARDINALITY)) {
         for (x, recent) in valued(table, zero) {
-            with_property(x, recent, u32::MAX, false);
+            if !with_property(x, recent, u32::MAX, false) {
+                return;
+            }
         }
     }
     let qualified = round.by_subject(constant(round, vocab::OWL_MAX_QUALIFIED_CARDINALITY));
     let on_class = round.by_subject(constant(round, vocab::OWL_ON_CLASS));
     if let (Some(table), Some(on_class)) = (qualified, on_class) {
         for (x, recent) in valued(table, zero) {
-            on_class.all().for_each_value(x, |c| {
-                with_property(x, recent, c, on_class.recent().contains(&(x, c)));
-            });
+            for c in on_class.all().values(x) {
+                if !with_property(x, recent, c, on_class.recent().contains(&(x, c))) {
+                    return;
+                }
+            }
         }
     }
     let thing = constant(round, vocab::OWL_THING);
     for (x, p, c, whole) in restrictions {
+        if stopped() {
+            return;
+        }
         let Some(table) = round.by_subject(p) else { continue };
         let recent = || table.recent().iter().copied();
         if c == u32::MAX {
-            restricted(types, x, table, recent(), whole, |u, y| {
+            restricted(round.cancel(), types, x, table, recent(), whole, |u, y| {
                 cx.report("cls-maxc1", &[x, u, y])
             });
             continue;
         }
         if c == thing {
-            restricted(types, x, table, recent(), whole, |u, y| {
+            restricted(round.cancel(), types, x, table, recent(), whole, |u, y| {
                 cx.report("cls-maxqc2", &[x, u, y])
             });
         }
@@ -559,11 +688,17 @@ fn max_zero(round: &mut Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>)
         match by_object {
             Some(values) => {
                 let reversed = values.recent().iter().map(|&(y, u)| (u, y));
-                restricted(types, x, table, reversed, whole, |u, y| typed(u, y, cx));
+                restricted(round.cancel(), types, x, table, reversed, whole, |u, y| typed(u, y, cx));
                 if !whole {
                     for &(_, y) in with_key(types.recent(), c) {
+                        if stopped() {
+                            return;
+                        }
                         for part in values.parts() {
                             for &(_, u) in with_key(part, y) {
+                                if stopped() {
+                                    return;
+                                }
                                 if types.contains(&(x, u)) {
                                     cx.report("cls-maxqc1", &[x, u, y]);
                                 }
@@ -572,7 +707,7 @@ fn max_zero(round: &mut Round<'_>, types: &Variable<Pair>, cx: &mut Context<'_>)
                     }
                 }
             }
-            None => restricted(types, x, table, recent(), whole, |u, y| typed(u, y, cx)),
+            None => restricted(round.cancel(), types, x, table, recent(), whole, |u, y| typed(u, y, cx)),
         }
     }
 }
@@ -592,6 +727,7 @@ fn valued(table: &Variable<Pair>, value: u32) -> Vec<(u32, bool)> {
 /// `whole`, otherwise the recent instances of `x` with all of `p`, and the
 /// recent pairs of `p` (`recent`, as `(u, y)`) whose `u` is an instance.
 fn restricted(
+    cancel: Option<&crate::Cancel>,
     types: &Variable<Pair>,
     x: u32,
     table: &Variable<Pair>,
@@ -599,9 +735,14 @@ fn restricted(
     whole: bool,
     mut f: impl FnMut(u32, u32),
 ) {
+    let mut stopped = crate::Cancel::periodic(cancel);
     let values = |u: u32, f: &mut dyn FnMut(u32, u32)| {
+        let mut stopped = crate::Cancel::periodic(cancel);
         for part in table.parts() {
             for &(_, y) in with_key(part, u) {
+                if stopped() {
+                    return;
+                }
                 f(u, y);
             }
         }
@@ -609,15 +750,24 @@ fn restricted(
     if whole {
         for part in types.parts() {
             for &(_, u) in with_key(part, x) {
+                if stopped() {
+                    return;
+                }
                 values(u, &mut f);
             }
         }
         return;
     }
     for &(_, u) in with_key(types.recent(), x) {
+        if stopped() {
+            return;
+        }
         values(u, &mut f);
     }
     for (u, y) in recent {
+        if stopped() {
+            return;
+        }
         if types.contains(&(x, u)) {
             f(u, y);
         }
@@ -659,7 +809,8 @@ impl<'a> Lists<'a> {
     }
 
     /// The positions of the list at `head`.
-    fn read(&self, head: u32) -> Positions {
+    fn read(&self, head: u32, cancel: Option<&crate::Cancel>) -> Option<Positions> {
+        let mut stopped = crate::Cancel::periodic(cancel);
         // The cells, breadth first along rdf:rest from the head, each once.
         let mut cells = vec![head];
         let mut index: FxHashMap<u32, u32> = FxHashMap::default();
@@ -668,6 +819,9 @@ impl<'a> Lists<'a> {
         let mut touched = false;
         let mut i = 0;
         while i < cells.len() {
+            if stopped() {
+                return None;
+            }
             let term = cells[i];
             touched |= self.touched.binary_search(&term).is_ok();
             let mut first = Vec::new();
@@ -699,6 +853,9 @@ impl<'a> Lists<'a> {
         loop {
             let mut grew = false;
             for i in (0..n).rev() {
+                if stopped() {
+                    return None;
+                }
                 if !well_formed[i] && !firsts[i].is_empty() && (to_nil[i] || rests[i].iter().any(|&r| well_formed[r])) {
                     well_formed[i] = true;
                     grew = true;
@@ -719,6 +876,9 @@ impl<'a> Lists<'a> {
         let mut k = 0;
         while k < live.len() {
             for &r in &rests[live[k]] {
+                if stopped() {
+                    return None;
+                }
                 if well_formed[r] && position[r] == u32::MAX {
                     position[r] = live.len() as u32;
                     live.push(r);
@@ -739,6 +899,9 @@ impl<'a> Lists<'a> {
         let mut cells_of: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
         for (k, &c) in live.iter().enumerate() {
             for &term in &firsts[c] {
+                if stopped() {
+                    return None;
+                }
                 cells_of.entry(term).or_default().push(k as u32);
             }
         }
@@ -748,28 +911,35 @@ impl<'a> Lists<'a> {
             .iter()
             .enumerate()
             .all(|(k, n)| n.len() <= 1 && n.iter().all(|&s| s as usize > k));
-        let after = (!chain).then(|| {
+        let after = if chain {
+            None
+        } else {
             let words = live.len().div_ceil(64);
-            (0..live.len())
-                .map(|k| {
-                    let mut bits = vec![0u64; words];
-                    let mut stack = next[k].clone();
-                    while let Some(s) = stack.pop() {
-                        let (w, b) = (s as usize / 64, 1u64 << (s % 64));
-                        if bits[w] & b == 0 {
-                            bits[w] |= b;
-                            stack.extend_from_slice(&next[s as usize]);
+            Some(
+                (0..live.len())
+                    .map(|k| {
+                        let mut bits = vec![0u64; words];
+                        let mut stack = next[k].clone();
+                        while let Some(s) = stack.pop() {
+                            if stopped() {
+                                return None;
+                            }
+                            let (w, b) = (s as usize / 64, 1u64 << (s % 64));
+                            if bits[w] & b == 0 {
+                                bits[w] |= b;
+                                stack.extend_from_slice(&next[s as usize]);
+                            }
                         }
-                    }
-                    bits
-                })
-                .collect()
-        });
-        Positions {
+                        Some(bits)
+                    })
+                    .collect::<Option<Vec<_>>>()?,
+            )
+        };
+        Some(Positions {
             cells_of,
             after,
             touched,
-        }
+        })
     }
 }
 
@@ -1404,7 +1574,7 @@ mod tests {
             return;
         };
         let mut derived = Vec::new();
-        join(next, types, |_, x, c| derived.push((x, c)));
+        join(next, types, round.cancel(), |_, x, c| derived.push((x, c)));
         for (x, c) in derived {
             round.emit(x, vocab::RDF_TYPE.0, c);
         }

@@ -1024,7 +1024,7 @@ mod engine {
         };
         let join_all = |ab: Rc<(Vec<Pair>, Vec<Pair>)>| {
             let mut results = 0usize;
-            join_slices(&ab.0, &ab.1, &mut |k, x, y| {
+            join_slices(&ab.0, &ab.1, None, &mut |k, x, y| {
                 black_box((k, x, y));
                 results += 1;
             });
@@ -1280,7 +1280,7 @@ mod engine {
         let (Some(path_os), Some(edge_so)) = (round.by_object(PATH), round.by_subject(EDGE)) else {
             return;
         };
-        join(path_os, edge_so, |_y, x, z| round.emit(x, PATH, z));
+        join(path_os, edge_so, None, |_y, x, z| round.emit(x, PATH, z));
     }
 
     fn path_pairs(store: &Store) -> usize {

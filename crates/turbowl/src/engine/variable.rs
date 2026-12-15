@@ -79,17 +79,25 @@ impl<T: Ord + Copy> Variable<T> {
 
     /// [`Variable::changed`], with its large merges, sorts and filters on
     /// `workers` when given.
-    pub(crate) fn changed_on(&mut self, workers: Option<&Workers>) -> bool
+    pub(crate) fn changed_on(&mut self, workers: Option<&Workers>, cancel: Option<&crate::Cancel>) -> bool
     where
         T: Send + Sync + Default,
     {
-        let Some(w) = workers else {
+        let one = Workers::one();
+        let w = workers.unwrap_or(&one);
+        let cancel = cancel.filter(|_| w.large(self.recent.len() + self.to_add.iter().map(|r| r.len()).sum::<usize>()));
+        if workers.is_none() && cancel.is_none() {
             return self.changed();
-        };
+        }
         self.end_round(
-            |a, b| Relation::from_sorted(w.merge(a.into_vec(), b.into_vec())),
-            |all| Relation::from_sorted(w.sort_dedup(all)),
-            |fresh, known| w.absent(fresh, known),
+            |a, b| Relation::from_sorted(w.merge(a.into_vec(), b.into_vec(), cancel)),
+            |all| {
+                Relation::from_sorted(match cancel {
+                    Some(c) => w.sort_large(&[&all], |t| t, c),
+                    None => w.sort_dedup(all),
+                })
+            },
+            |fresh, known| w.absent(fresh, known, cancel),
         )
     }
 
@@ -252,14 +260,18 @@ impl<T: Ord + Copy> Variable<T> {
     /// 11). A tuple that `f` changes leaves `stable`/`recent` and its image is
     /// queued in `to_add`, so it is a delta again next round and every rule
     /// rejoins it. Returns how many tuples moved. Call between rounds.
-    pub(crate) fn remap(&mut self, mut f: impl FnMut(T) -> T) -> usize {
+    pub(crate) fn remap(&mut self, mut f: impl FnMut(T) -> T, cancel: Option<&crate::Cancel>) -> Option<usize> {
+        let mut stopped = crate::Cancel::periodic(cancel);
         let mut moved = Vec::new();
         let mut take = |batch: &mut Relation<T>| {
-            if batch.iter().all(|&t| f(t) == t) {
-                return;
+            if batch.iter().all(|&t| !stopped() && f(t) == t) {
+                return Some(());
             }
             let mut kept = Vec::with_capacity(batch.len());
             for &t in batch.iter() {
+                if stopped() {
+                    return None;
+                }
                 let image = f(t);
                 if image == t {
                     kept.push(t);
@@ -269,20 +281,21 @@ impl<T: Ord + Copy> Variable<T> {
             }
             fit(&mut kept);
             *batch = Relation::from_sorted(kept);
+            Some(())
         };
         for batch in &mut self.stable {
-            take(batch);
+            take(batch)?;
         }
-        take(&mut self.recent);
+        take(&mut self.recent)?;
         for batch in &mut self.to_add {
-            take(batch);
+            take(batch)?;
         }
         self.stable.retain(|b| !b.is_empty());
         // Removing tuples can break the size tiering; re-merge from the back.
         self.retier();
         let count = moved.len();
         self.extend(moved);
-        count
+        Some(count)
     }
 
     fn retier(&mut self) {
@@ -373,13 +386,15 @@ impl<'a, T: Ord + Copy> From<&'a Relation<T>> for View<'a, T> {
 }
 
 impl<'a, K: Ord + Copy, V: Ord + Copy> View<'a, (K, V)> {
-    /// Calls `f` with each value whose key is `key`, part by part.
-    pub(crate) fn for_each_value(&self, key: K, mut f: impl FnMut(V)) {
-        for part in &self.parts {
+    pub(crate) fn values(&self, key: K) -> impl Iterator<Item = V> + '_ {
+        self.parts.iter().flat_map(move |part| {
             let start = part.partition_point(|t| t.0 < key);
-            for t in part[start..].iter().take_while(|t| t.0 == key) {
-                f(t.1);
-            }
-        }
+            part[start..].iter().take_while(move |t| t.0 == key).map(|t| t.1)
+        })
+    }
+
+    /// Calls `f` with each value whose key is `key`, part by part.
+    pub(crate) fn for_each_value(&self, key: K, f: impl FnMut(V)) {
+        self.values(key).for_each(f);
     }
 }

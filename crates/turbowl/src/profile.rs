@@ -256,9 +256,9 @@ pub fn explain_cache_bytes(cache: &crate::ExplainCache) -> usize {
 }
 
 /// A cancel handle that trips itself at its `checks`-th check (0: the
-/// first): a run checks once before each round, a proof search between its
-/// steps. For chaos and the tests, so that a cancel at a given round needs
-/// no thread and no clock.
+/// first). For chaos and the tests, so that a cancel during a run or
+/// proof search needs no thread and no clock. In a parallel run only
+/// the outer checks count, independent of the worker schedule.
 pub fn cancel_after(checks: usize) -> crate::Cancel {
     crate::Cancel::after(checks)
 }

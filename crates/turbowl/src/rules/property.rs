@@ -33,7 +33,7 @@
 //!   `(y, z)` on `y`, while that join derives at most as many triples as
 //!   `p`'s table holds (counted first, without making them). Past that,
 //!   `p`'s whole table is closed in one step
-//!   ([`transitive_closure`]), which reports each missing pair once. The
+//!   ([`Round::close`]), which reports each missing pair once. The
 //!   join derives a pair once per middle term: on a strongly connected
 //!   component of k nodes (a symmetric, transitive property such as
 //!   OWL2Bench's `hasSameHomeTownWith`), k³ derivations for k² pairs, all
@@ -56,7 +56,7 @@ pub(crate) mod chain;
 mod tests;
 
 use super::Context;
-use crate::engine::{Pair, Round, Variable, join, join_count, join_views, join_views_count, transitive_closure};
+use crate::engine::{Pair, Round, Variable, join, join_count, join_views, join_views_count};
 use crate::term::{TermId, vocab};
 
 /// The property rules have no empty-body rule.
@@ -116,6 +116,7 @@ struct Axiom<'a> {
 /// property `key` has a table. A tuple seen before is skipped when `key`'s
 /// table has no recent part: it has nothing new to join.
 fn each_axiom<'a>(round: &mut Round<'a>, schema: u32, reversed: bool, mut f: impl FnMut(&mut Round<'a>, Axiom<'a>)) {
+    let mut stopped = round.periodic();
     let store = round.store();
     let Some(axioms) = round.by_subject(schema) else {
         return;
@@ -124,6 +125,9 @@ fn each_axiom<'a>(round: &mut Round<'a>, schema: u32, reversed: bool, mut f: imp
         // Consecutive tuples often share their key: look its table up once.
         let mut last: Option<(u32, Option<&'a Variable<Pair>>)> = None;
         for &(s, o) in part {
+            if stopped() {
+                return;
+            }
             let (key, other) = if reversed { (o, s) } else { (s, o) };
             let table = match last {
                 Some((k, table)) if k == key => table,
@@ -219,6 +223,9 @@ fn each_typed<'a>(round: &mut Round<'a>, class: u32, mut f: impl FnMut(&mut Roun
     for (part, recent) in tagged(types) {
         let start = part.partition_point(|t| t.0 < class);
         for &(_, p) in part[start..].iter().take_while(|t| t.0 == class) {
+            if round.stopped() {
+                return;
+            }
             f(round, p, recent);
         }
     }
@@ -232,24 +239,32 @@ fn characteristics(round: &mut Round<'_>) {
     each_typed(round, vocab::OWL_FUNCTIONAL_PROPERTY.0, |round, p, recent| {
         let Some(so) = round.by_subject(p) else { return };
         if recent {
-            join_views(&so.all(), &so.all(), |_, y1, y2| round.emit(y1, same_as, y2));
+            join_views(&so.all(), &so.all(), round.cancel(), |_, y1, y2| {
+                round.emit(y1, same_as, y2)
+            });
         } else {
-            join(so, so, |_, y1, y2| round.emit(y1, same_as, y2));
+            join(so, so, round.cancel(), |_, y1, y2| round.emit(y1, same_as, y2));
         }
     });
     // prp-ifp: x1 p y, x2 p y => x1 owl:sameAs x2.
     each_typed(round, vocab::OWL_INVERSE_FUNCTIONAL_PROPERTY.0, |round, p, recent| {
         let Some(os) = round.by_object(p) else { return };
         if recent {
-            join_views(&os.all(), &os.all(), |_, x1, x2| round.emit(x1, same_as, x2));
+            join_views(&os.all(), &os.all(), round.cancel(), |_, x1, x2| {
+                round.emit(x1, same_as, x2)
+            });
         } else {
-            join(os, os, |_, x1, x2| round.emit(x1, same_as, x2));
+            join(os, os, round.cancel(), |_, x1, x2| round.emit(x1, same_as, x2));
         }
     });
     // prp-symp: x p y => y p x.
     each_typed(round, vocab::OWL_SYMMETRIC_PROPERTY.0, |round, p, recent| {
+        let mut stopped = round.periodic();
         let Some(so) = round.by_subject(p) else { return };
         for &(x, y) in pairs_for(so, recent) {
+            if stopped() {
+                return;
+            }
             round.emit(y, p, x);
         }
     });
@@ -260,17 +275,23 @@ fn characteristics(round: &mut Round<'_>) {
         let (Some(so), Some(os)) = (round.by_subject(p), round.by_object(p)) else {
             return;
         };
+        if round.closed(p) {
+            return;
+        }
         let derivations = if recent {
-            join_views_count(&os.all(), &so.all())
+            join_views_count(&os.all(), &so.all(), round.cancel())
         } else {
-            join_count(os, so)
+            join_count(os, so, round.cancel())
         };
+        if round.stopped() {
+            return;
+        }
         if derivations > so.len() {
-            transitive_closure(&so.all(), |x, z| round.emit(x, p, z));
+            round.close(p, so);
         } else if recent {
-            join_views(&os.all(), &so.all(), |_, x, z| round.emit(x, p, z));
+            join_views(&os.all(), &so.all(), round.cancel(), |_, x, z| round.emit(x, p, z));
         } else {
-            join(os, so, |_, x, z| round.emit(x, p, z));
+            join(os, so, round.cancel(), |_, x, z| round.emit(x, p, z));
         }
     });
 }

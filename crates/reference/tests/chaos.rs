@@ -245,7 +245,8 @@ impl Cancels {
         let run = rng.below(runs);
         Some(Cancels {
             run,
-            run_check: check(&mut rng, 8),
+            // Only caller checks count, independent of the thread schedule.
+            run_check: check(&mut rng, 16),
             search_check: check(&mut rng, 512),
         })
     }

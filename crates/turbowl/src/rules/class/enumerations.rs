@@ -27,9 +27,13 @@ pub(super) fn rules(round: &mut Round<'_>, ty: u32) {
     }
     let nil = round.constant(vocab::RDF_NIL.0);
     let nil_is_a_cell = round.canon().members(nil).len() > 1;
-    let lists = Reader::new(first, rest, nil, nil_is_a_cell).read(one_of);
+    let lists = Reader::new(first, rest, nil, nil_is_a_cell).read(one_of, round.cancel());
+    let mut stopped = round.periodic();
     for (class, members) in lists.changed() {
         for &y in members {
+            if stopped() {
+                return;
+            }
             round.emit(y, ty, class);
         }
     }
