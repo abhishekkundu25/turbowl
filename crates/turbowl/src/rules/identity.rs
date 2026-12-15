@@ -117,8 +117,12 @@ fn values_of(v: &Variable<Pair>, k: u32, out: &mut Vec<(u32, bool)>) {
 /// Emits `a owl:sameAs b` and `b owl:sameAs a` for each `a` of `recent`
 /// and `b` of `all`.
 fn pair_up(round: &mut Round<'_>, same_as: u32, recent: impl Iterator<Item = u32>, all: &[u32]) {
+    let mut stopped = round.periodic();
     for a in recent {
         for &b in all {
+            if stopped() {
+                return;
+            }
             round.emit(a, same_as, b);
             round.emit(b, same_as, a);
         }
@@ -132,6 +136,7 @@ fn pair_up(round: &mut Round<'_>, same_as: u32, recent: impl Iterator<Item = u32
 /// prp-key: `c owl:hasKey (p1 ... pn)`, `x` and `y` of type `c`, `x pi zi`
 /// and `y pi zi` for every `i` → `x owl:sameAs y`.
 fn prp_key(round: &mut Round<'_>, same_as: u32, instances: &Variable<Pair>) {
+    let mut stopped = round.periodic();
     let Some(keys) = round.by_subject(round.constant(vocab::OWL_HAS_KEY.0)) else {
         return;
     };
@@ -153,7 +158,12 @@ fn prp_key(round: &mut Round<'_>, same_as: u32, instances: &Variable<Pair>) {
     let mut keyed = Keyed::default();
     for (part, recent) in tagged(keys) {
         for &(class, head) in part {
-            let list = lists.read(head);
+            if stopped() {
+                return;
+            }
+            let Some(list) = lists.read(head, &mut stopped) else {
+                return;
+            };
             let changed = recent || list.touched;
             match list.chain() {
                 Some(set) => keyed.group(round, same_as, instances, class, &set, changed),
@@ -177,13 +187,16 @@ impl Lists<'_> {
     /// The list at `head`: its cells, breadth first along `rdf:rest`, each
     /// once, never past `rdf:nil`, with their firsts and their rests as
     /// cell indexes; and whether a cell is touched this round.
-    fn read(&self, head: u32) -> KeyList {
+    fn read(&self, head: u32, stopped: &mut impl FnMut() -> bool) -> Option<KeyList> {
         let mut cells = vec![head];
         let mut index: FxHashMap<u32, usize> = FxHashMap::default();
         index.insert(head, 0);
         let mut list = KeyList::default();
         let mut i = 0;
         while i < cells.len() {
+            if stopped() {
+                return None;
+            }
             let cell = cells[i];
             let mut own = Vec::new();
             self.first.for_each_value(cell, |p| own.push(p));
@@ -205,7 +218,7 @@ impl Lists<'_> {
             i += 1;
         }
         list.touched = cells.iter().any(|c| self.touched.binary_search(c).is_ok());
-        list
+        Some(list)
     }
 }
 
@@ -250,13 +263,17 @@ impl KeyList {
     /// Whether some path from the head to `rdf:nil` takes, at each cell,
     /// a first that `shared` holds: the least fixpoint of "a cell has such
     /// a first, and a rest that is `rdf:nil` or such a cell".
-    fn has_path(&self, shared: impl Fn(u32) -> bool) -> bool {
+    fn has_path(&self, cancel: Option<&crate::Cancel>, shared: impl Fn(u32) -> bool) -> bool {
         let usable: Vec<bool> = self.firsts.iter().map(|ps| ps.iter().any(|&p| shared(p))).collect();
+        let mut stopped = crate::Cancel::periodic(cancel);
         let mut good = vec![false; usable.len()];
         let mut grew = true;
         while grew {
             grew = false;
             for i in (0..good.len()).rev() {
+                if stopped() {
+                    return false;
+                }
                 if !good[i] && usable[i] && (self.rests[i].0 || self.rests[i].1.iter().any(|&j| good[j])) {
                     good[i] = true;
                     grew = true;
@@ -285,6 +302,7 @@ fn along_paths(
     list: &KeyList,
     changed: bool,
 ) {
+    let mut stopped = round.periodic();
     let mut properties: Vec<u32> = list.firsts.iter().flatten().copied().collect();
     properties.sort_unstable();
     properties.dedup();
@@ -304,12 +322,15 @@ fn along_paths(
     individuals.dedup();
     // Each individual's values of each property, sorted.
     let mut found = Vec::new();
-    let values: Vec<Vec<Vec<u32>>> = individuals
+    let values: Option<Vec<Vec<Vec<u32>>>> = individuals
         .iter()
         .map(|&x| {
             tables
                 .iter()
                 .map(|table| {
+                    if stopped() {
+                        return None;
+                    }
                     found.clear();
                     if let Some(table) = table {
                         values_of(table, x, &mut found);
@@ -317,33 +338,47 @@ fn along_paths(
                     let mut vs: Vec<u32> = found.iter().map(|&(v, _)| v).collect();
                     vs.sort_unstable();
                     vs.dedup();
-                    vs
+                    Some(vs)
                 })
                 .collect()
         })
         .collect();
+    let Some(values) = values else { return };
     // The candidates: two individuals with a common value of a property.
     let mut sharing: FxHashMap<(usize, u32), Vec<usize>> = FxHashMap::default();
     for (i, by_property) in values.iter().enumerate() {
         for (k, vs) in by_property.iter().enumerate() {
+            if stopped() {
+                return;
+            }
             for &v in vs {
+                if stopped() {
+                    return;
+                }
                 sharing.entry((k, v)).or_default().push(i);
             }
         }
     }
-    let mut pairs: Vec<(usize, usize)> = sharing
-        .values()
-        .flat_map(|group| {
-            group
-                .iter()
-                .flat_map(move |&i| group.iter().filter(move |&&j| i <= j).map(move |&j| (i, j)))
-        })
-        .collect();
-    pairs.sort_unstable();
-    pairs.dedup();
+    let mut pairs = Vec::new();
+    for group in sharing.values() {
+        for (at, &i) in group.iter().enumerate() {
+            for &j in &group[at..] {
+                if stopped() {
+                    return;
+                }
+                pairs.push((i, j));
+            }
+        }
+    }
+    let pairs = round.sort_dedup(pairs);
+    let cancel = round.cancel();
     let shares = |a: &[u32], b: &[u32]| {
+        let mut stopped = crate::Cancel::periodic(cancel);
         let (mut x, mut y) = (0, 0);
         while x < a.len() && y < b.len() {
+            if stopped() {
+                return false;
+            }
             match a[x].cmp(&b[y]) {
                 std::cmp::Ordering::Less => x += 1,
                 std::cmp::Ordering::Greater => y += 1,
@@ -353,11 +388,14 @@ fn along_paths(
         false
     };
     for (i, j) in pairs {
+        if stopped() {
+            return;
+        }
         let shared = |p: u32| {
             let k = properties.binary_search(&p).expect("a property of the list");
             shares(&values[i][k], &values[j][k])
         };
-        if list.has_path(shared) {
+        if list.has_path(round.cancel(), shared) {
             let (x, y) = (individuals[i], individuals[j]);
             round.emit(x, same_as, y);
             round.emit(y, same_as, x);
@@ -393,6 +431,7 @@ impl Keyed {
         set: &[u32],
         changed: bool,
     ) {
+        let mut stopped = round.periodic();
         let store = round.store();
         let Some(tables) = set
             .iter()
@@ -409,15 +448,27 @@ impl Keyed {
         self.owners.clear();
         for (part, recent_type) in tagged(instances) {
             for &(_, x) in range(part, class) {
-                self.tuples_of(x, &tables, changed || recent_type);
+                if stopped() {
+                    return;
+                }
+                self.tuples_of(x, &tables, changed || recent_type, round.cancel());
+                if round.cancel().is_some_and(crate::Cancel::is_cancelled) {
+                    return;
+                }
             }
         }
         let mut groups: FxHashMap<&[u32], Vec<(u32, bool)>> = FxHashMap::default();
         for (tuple, &owner) in self.tuples.chunks_exact(set.len()).zip(&self.owners) {
+            if stopped() {
+                return;
+            }
             groups.entry(tuple).or_default().push(owner);
         }
         let mut all = Vec::new();
         for members in groups.values() {
+            if stopped() {
+                return;
+            }
             if members.iter().any(|m| m.1) {
                 all.clear();
                 all.extend(members.iter().map(|m| m.0));
@@ -428,7 +479,8 @@ impl Keyed {
 
     /// Pushes every tuple of `x`'s values in `tables`, one value from each,
     /// recent when `recent` or one of its values is.
-    fn tuples_of(&mut self, x: u32, tables: &[&Variable<Pair>], recent: bool) {
+    fn tuples_of(&mut self, x: u32, tables: &[&Variable<Pair>], recent: bool, cancel: Option<&crate::Cancel>) {
+        let mut stopped = crate::Cancel::periodic(cancel);
         self.values.clear();
         self.starts.clear();
         for table in tables {
@@ -446,6 +498,9 @@ impl Keyed {
         loop {
             let mut fresh = recent;
             for &i in &at {
+                if stopped() {
+                    return;
+                }
                 let (value, r) = self.values[i];
                 self.tuples.push(value);
                 fresh |= r;
@@ -494,6 +549,7 @@ struct AtMostOne {
 /// cls-maxqc4: as cls-maxqc3 with `owl:onClass owl:Thing`, without the
 /// typing of `y1` and `y2` (what cls-maxqc3 then derives is a part of it).
 fn cardinalities(round: &mut Round<'_>, same_as: u32, one: u32, instances: &Variable<Pair>, types: &View<'_, Pair>) {
+    let mut stopped = round.periodic();
     // (u, whether all of u's values are paired).
     let mut candidates: Vec<(u32, bool)> = Vec::new();
     let mut values: Vec<(u32, bool)> = Vec::new();
@@ -522,6 +578,9 @@ fn cardinalities(round: &mut Round<'_>, same_as: u32, one: u32, instances: &Vari
             Some((class, os)) => {
                 candidates.extend(os.recent().iter().filter(|t| typed(t.1)).map(|&(_, u)| (u, false)));
                 for &(_, y) in range(instances.recent(), class) {
+                    if stopped() {
+                        return;
+                    }
                     for part in os.parts() {
                         candidates.extend(range(part, y).iter().filter(|t| typed(t.1)).map(|&(_, u)| (u, false)));
                     }
@@ -530,6 +589,9 @@ fn cardinalities(round: &mut Round<'_>, same_as: u32, one: u32, instances: &Vari
             None => {
                 let mut last = None;
                 for &(u, _) in edges.recent().iter() {
+                    if stopped() {
+                        return;
+                    }
                     if last != Some(u) && typed(u) {
                         candidates.push((u, false));
                     }
@@ -541,11 +603,17 @@ fn cardinalities(round: &mut Round<'_>, same_as: u32, one: u32, instances: &Vari
         candidates.sort_unstable_by_key(|&(u, whole)| (u, !whole));
         candidates.dedup_by_key(|c| c.0);
         for &(u, whole) in &candidates {
+            if stopped() {
+                return;
+            }
             values.clear();
             match qualified {
                 Some((class, os)) => {
                     for part in edges.parts() {
                         for &(_, y) in range(part, u) {
+                            if stopped() {
+                                return;
+                            }
                             if instances.contains(&(class, y)) {
                                 let recent = os.recent().contains(&(y, u)) || instances.recent().contains(&(class, y));
                                 values.push((y, recent));
@@ -560,6 +628,9 @@ fn cardinalities(round: &mut Round<'_>, same_as: u32, one: u32, instances: &Vari
             if whole {
                 for &a in &all {
                     for &b in &all {
+                        if stopped() {
+                            return;
+                        }
                         round.emit(a, same_as, b);
                     }
                 }
@@ -574,6 +645,7 @@ fn cardinalities(round: &mut Round<'_>, same_as: u32, one: u32, instances: &Vari
 /// `owl:maxQualifiedCardinality` with `one`, joined with `owl:onProperty`
 /// (and `owl:onClass`).
 fn restrictions(round: &Round<'_>, one: u32) -> Vec<AtMostOne> {
+    let mut stopped = round.periodic();
     let mut out = Vec::new();
     let Some(on_property) = round.by_subject(round.constant(vocab::OWL_ON_PROPERTY.0)) else {
         return out;
@@ -592,6 +664,9 @@ fn restrictions(round: &Round<'_>, one: u32) -> Vec<AtMostOne> {
         };
         for (part, recent) in tagged(max) {
             for &(x, _) in part.iter().filter(|t| t.1 == one) {
+                if stopped() {
+                    return Vec::new();
+                }
                 properties.clear();
                 values_of(on_property, x, &mut properties);
                 classes.clear();
@@ -602,6 +677,9 @@ fn restrictions(round: &Round<'_>, one: u32) -> Vec<AtMostOne> {
                 }
                 for &(p, recent_p) in &properties {
                     for &(c, recent_c) in &classes {
+                        if stopped() {
+                            return Vec::new();
+                        }
                         out.push(AtMostOne {
                             p,
                             x,

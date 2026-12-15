@@ -32,7 +32,7 @@ where
         {
             for left in ga.chunks((CHECK_EVERY / gb.len()).max(1)) {
                 for right in gb.chunks(CHECK_EVERY) {
-                    if cancel.check() {
+                    if cancel.checkpoint() {
                         return;
                     }
                     emit(left, right);
@@ -64,16 +64,22 @@ fn groups<'a, 'b, K, A, B>(
 ) where
     K: Ord + Copy,
 {
+    let mut work = 0usize;
     while let (Some(&(ka, _)), Some(&(kb, _))) = (a.first(), b.first()) {
-        if cancel.is_some_and(Cancel::check) {
-            return;
+        if work >= CHECK_EVERY {
+            if cancel.is_some_and(Cancel::checkpoint) {
+                return;
+            }
+            work = 0;
         }
+        work += 1;
         match ka.cmp(&kb) {
             std::cmp::Ordering::Less => a = gallop(a, |t| t.0 < kb),
             std::cmp::Ordering::Greater => b = gallop(b, |t| t.0 < ka),
             std::cmp::Ordering::Equal => {
-                let na = a.iter().take_while(|t| t.0 == ka).count();
-                let nb = b.iter().take_while(|t| t.0 == ka).count();
+                let na = a.len() - gallop(a, |t| t.0 == ka).len();
+                let nb = b.len() - gallop(b, |t| t.0 == ka).len();
+                work = work.saturating_add(na.saturating_mul(nb));
                 f(ka, &a[..na], &b[..nb]);
                 a = &a[na..];
                 b = &b[nb..];

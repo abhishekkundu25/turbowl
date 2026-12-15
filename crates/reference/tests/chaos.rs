@@ -245,8 +245,8 @@ impl Cancels {
         let run = rng.below(runs);
         Some(Cancels {
             run,
-            // A round now checks each family and join group as well as its step.
-            run_check: check(&mut rng, 64),
+            // Only caller checks count, independent of the thread schedule.
+            run_check: check(&mut rng, 16),
             search_check: check(&mut rng, 512),
         })
     }

@@ -563,8 +563,8 @@ impl Reasoner {
 
     /// [`Reasoner::reason`], stopped by `cancel`. A run checks the handle
     /// during transitive closure and joins, between chunks and step phases,
-    /// and while it expands diagnostics and records changes. A sort or
-    /// index build already in progress can finish before the next check.
+    /// inside large table sorts and index builds, and while it expands
+    /// diagnostics and records changes.
     ///
     /// A cancelled run keeps no partial result: the reasoner is as loaded
     /// and not yet reasoned. The base is kept, the closure and the
@@ -1076,24 +1076,31 @@ impl Reasoner {
         let merged = restarted || self.closure.canon().merges() != merges;
         if merged {
             let weights = Weights::new(self.closure.canon(), &self.terms);
-            self.rdf = self
-                .closure
-                .triples()
-                .map(|(s, p, o)| weights.of(&self.terms, s, p, o))
-                .sum();
+            self.rdf = 0;
+            let mut stopped = Cancel::periodic(cancel);
+            for (s, p, o) in self.closure.triples() {
+                if stopped() {
+                    return None;
+                }
+                self.rdf += weights.of(&self.terms, s, p, o);
+            }
         }
         let same_as_itself_before = std::mem::take(&mut self.same_as_itself);
         self.same_as_itself_rdf = 0;
         if self.switches.is_on(Switch::Trivial) {
-            self.same_as_itself = trivial::same_as_itself(&self.closure, &self.terms);
+            self.same_as_itself = trivial::same_as_itself(&self.closure, &self.terms, cancel);
             let canon = self.closure.canon();
             let same = canon.find(vocab::OWL_SAME_AS.0);
             let weights = Weights::new(canon, &self.terms);
-            self.same_as_itself_rdf = self
-                .same_as_itself
-                .iter()
-                .map(|&r| weights.of(&self.terms, r, same, r))
-                .sum();
+            for chunk in self.same_as_itself.chunks(CHECK_EVERY) {
+                if cancel.is_some_and(Cancel::poll) {
+                    return None;
+                }
+                self.same_as_itself_rdf += chunk
+                    .iter()
+                    .map(|&r| weights.of(&self.terms, r, same, r))
+                    .sum::<usize>();
+            }
         }
         if full || merged || !found.is_empty() {
             self.findings.append(&mut found);

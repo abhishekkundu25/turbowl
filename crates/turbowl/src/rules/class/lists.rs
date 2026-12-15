@@ -64,7 +64,7 @@ pub(super) fn rules(round: &mut Round<'_>, ty: u32, instances: Option<&Variable<
     }
     let mut reader = Reader::new(first, rest, nil, nil_is_a_cell);
     if let Some(intersections) = intersections {
-        let lists = reader.read(intersections);
+        let lists = reader.read(intersections, round.cancel());
         let types = round.by_subject(ty).map(Variable::all);
         if let Some(types) = &types {
             cls_int1(round, ty, &lists, instances, types);
@@ -72,7 +72,7 @@ pub(super) fn rules(round: &mut Round<'_>, ty: u32, instances: Option<&Variable<
         cls_int2(round, ty, &lists, instances);
     }
     if let Some(unions) = unions {
-        let lists = reader.read(unions);
+        let lists = reader.read(unions, round.cancel());
         cls_uni(round, ty, &lists, instances);
     }
 }
@@ -91,10 +91,14 @@ pub(super) fn rules(round: &mut Round<'_>, ty: u32, instances: Option<&Variable<
 /// read (`class.rs`). Candidates are then grouped by `y`, whose types are
 /// read once from `types` (by subject) and checked against each list.
 fn cls_int1(round: &mut Round<'_>, ty: u32, lists: &Lists, instances: &Variable<Pair>, types: &View<'_, Pair>) {
+    let mut stopped = round.periodic();
     let size = |k: u32| instances.parts().map(|part| range(part, k).len()).sum::<usize>();
     // (y, entry)
     let mut candidates: Vec<Pair> = Vec::new();
     for (e, entry) in lists.entries.iter().enumerate() {
+        if stopped() {
+            return;
+        }
         let e = e as u32;
         let Some((pivot, pivot_size)) = lists.pivot(entry, size) else {
             continue;
@@ -103,10 +107,17 @@ fn cls_int1(round: &mut Round<'_>, ty: u32, lists: &Lists, instances: &Variable<
             continue;
         }
         let pivot = lists.firsts(pivot);
-        let pivot_instances = |candidates: &mut Vec<Pair>, keep: &dyn Fn(u32) -> bool| {
+        let mut pivot_instances = |candidates: &mut Vec<Pair>, keep: &dyn Fn(u32) -> bool| {
             for &k in pivot {
                 for part in instances.parts() {
-                    candidates.extend(range(part, k).iter().filter(|t| keep(t.1)).map(|&(_, y)| (y, e)));
+                    for &(_, y) in range(part, k) {
+                        if stopped() {
+                            return;
+                        }
+                        if keep(y) {
+                            candidates.push((y, e));
+                        }
+                    }
                 }
             }
         };
@@ -122,17 +133,29 @@ fn cls_int1(round: &mut Round<'_>, ty: u32, lists: &Lists, instances: &Variable<
         }
         if recent_size <= pivot_size.saturating_mul(members.len()) {
             for &k in members {
-                candidates.extend(range(recent, k).iter().map(|&(_, y)| (y, e)));
+                if stopped() {
+                    return;
+                }
+                for &(_, y) in range(recent, k) {
+                    if stopped() {
+                        return;
+                    }
+                    candidates.push((y, e));
+                }
             }
         } else {
             pivot_instances(&mut candidates, &|y| members.iter().any(|&k| recent.contains(&(k, y))));
         }
+    }
+    if round.stopped() {
+        return;
     }
     let candidates = round.sort_dedup(candidates);
     // The candidates of each `y` are checked on their own, so a long list
     // of them is checked in chunks ([`Round::split_runs`]).
     round.split_runs(&candidates, |round, candidates, scratch: &mut (Scratch, Vec<u32>)| {
         let (scratch, classes) = scratch;
+        let mut stopped = round.periodic();
         let mut rest = candidates;
         while let Some(&(y, _)) = rest.first() {
             let n = rest.iter().take_while(|t| t.0 == y).count();
@@ -140,8 +163,11 @@ fn cls_int1(round: &mut Round<'_>, ty: u32, lists: &Lists, instances: &Variable<
             types.for_each_value(y, |c| classes.push(c));
             classes.sort_unstable();
             for &(_, e) in &rest[..n] {
+                if stopped() {
+                    return;
+                }
                 let entry = &lists.entries[e as usize];
-                if lists.every_member(entry, |k| classes.binary_search(&k).is_ok(), scratch) {
+                if lists.every_member(&mut stopped, entry, |k| classes.binary_search(&k).is_ok(), scratch) {
                     round.emit(y, ty, entry.class);
                 }
             }
@@ -304,7 +330,13 @@ impl Lists {
 
     /// Whether some path from the head to `rdf:nil` has, at every cell, an
     /// `rdf:first` for which `holds` is true.
-    fn every_member(&self, entry: &Entry, holds: impl Fn(u32) -> bool, scratch: &mut Scratch) -> bool {
+    fn every_member(
+        &self,
+        stopped: &mut impl FnMut() -> bool,
+        entry: &Entry,
+        holds: impl Fn(u32) -> bool,
+        scratch: &mut Scratch,
+    ) -> bool {
         let cells = &self.cells[entry.cells.0..entry.cells.1];
         let Scratch { holds: held, good } = scratch;
         held.clear();
@@ -325,6 +357,9 @@ impl Lists {
         loop {
             let mut grew = false;
             for (i, c) in cells.iter().enumerate().rev() {
+                if stopped() {
+                    return false;
+                }
                 if good[i] || !held[i] {
                     continue;
                 }
@@ -387,20 +422,27 @@ impl<'a> Reader<'a> {
     }
 
     /// The lists of every `(class, head)` pair of `heads`.
-    pub(super) fn read(&mut self, heads: &Variable<Pair>) -> Lists {
+    pub(super) fn read(&mut self, heads: &Variable<Pair>, cancel: Option<&crate::Cancel>) -> Lists {
+        let mut stopped = crate::Cancel::periodic(cancel);
         let mut lists = Lists::default();
         for part in heads.stable() {
             for &(class, head) in part.iter() {
-                self.entry(&mut lists, class, head, false);
+                self.entry(&mut lists, class, head, false, &mut stopped);
+                if cancel.is_some_and(crate::Cancel::is_cancelled) {
+                    return Lists::default();
+                }
             }
         }
         for &(class, head) in heads.recent().iter() {
-            self.entry(&mut lists, class, head, true);
+            self.entry(&mut lists, class, head, true, &mut stopped);
+            if cancel.is_some_and(crate::Cancel::is_cancelled) {
+                return Lists::default();
+            }
         }
         lists
     }
 
-    fn entry(&mut self, lists: &mut Lists, class: u32, head: u32, recent: bool) {
+    fn entry(&mut self, lists: &mut Lists, class: u32, head: u32, recent: bool, stopped: &mut impl FnMut() -> bool) {
         let start = lists.cells.len();
         let mut changed = recent;
         self.index.clear();
@@ -408,6 +450,9 @@ impl<'a> Reader<'a> {
         // Breadth first along rdf:rest, each cell once, stopping at rdf:nil.
         let mut i = start;
         while i < lists.cells.len() {
+            if stopped() {
+                return;
+            }
             let term = lists.cells[i].term;
             changed |= self.touched.binary_search(&term).is_ok();
             let firsts = lists.firsts.len();
@@ -457,6 +502,9 @@ impl<'a> Reader<'a> {
         loop {
             let mut grew = false;
             for i in (start..end).rev() {
+                if stopped() {
+                    return;
+                }
                 let c = lists.cells[i];
                 if c.well_formed || c.firsts.0 == c.firsts.1 {
                     continue;
@@ -485,6 +533,9 @@ impl<'a> Reader<'a> {
             self.reached.push(0);
             let mut k = 0;
             while k < self.reached.len() {
+                if stopped() {
+                    return;
+                }
                 let c = lists.cells[start + self.reached[k] as usize];
                 self.scratch.extend_from_slice(&lists.firsts[c.firsts.0..c.firsts.1]);
                 for &r in &lists.rests[c.rests.0..c.rests.1] {

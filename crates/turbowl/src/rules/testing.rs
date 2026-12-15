@@ -244,7 +244,7 @@ impl Run {
         let canon = self.store.canon();
         let same = canon.find(crate::term::vocab::OWL_SAME_AS.0);
         let same_as_itself = if self.switches.is_on(Switch::Trivial) {
-            trivial::same_as_itself(&self.store, &self.dict)
+            trivial::same_as_itself(&self.store, &self.dict, None)
         } else {
             Vec::new()
         };

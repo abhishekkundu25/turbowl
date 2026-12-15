@@ -33,7 +33,7 @@
 //!   `(y, z)` on `y`, while that join derives at most as many triples as
 //!   `p`'s table holds (counted first, without making them). Past that,
 //!   `p`'s whole table is closed in one step
-//!   ([`transitive_closure`]), which reports each missing pair once. The
+//!   ([`Round::close`]), which reports each missing pair once. The
 //!   join derives a pair once per middle term: on a strongly connected
 //!   component of k nodes (a symmetric, transitive property such as
 //!   OWL2Bench's `hasSameHomeTownWith`), k³ derivations for k² pairs, all
@@ -56,7 +56,7 @@ pub(crate) mod chain;
 mod tests;
 
 use super::Context;
-use crate::engine::{Pair, Round, Variable, join, join_count, join_views, join_views_count, transitive_closure};
+use crate::engine::{Pair, Round, Variable, join, join_count, join_views, join_views_count};
 use crate::term::{TermId, vocab};
 
 /// The property rules have no empty-body rule.
@@ -116,6 +116,7 @@ struct Axiom<'a> {
 /// property `key` has a table. A tuple seen before is skipped when `key`'s
 /// table has no recent part: it has nothing new to join.
 fn each_axiom<'a>(round: &mut Round<'a>, schema: u32, reversed: bool, mut f: impl FnMut(&mut Round<'a>, Axiom<'a>)) {
+    let mut stopped = round.periodic();
     let store = round.store();
     let Some(axioms) = round.by_subject(schema) else {
         return;
@@ -124,6 +125,9 @@ fn each_axiom<'a>(round: &mut Round<'a>, schema: u32, reversed: bool, mut f: imp
         // Consecutive tuples often share their key: look its table up once.
         let mut last: Option<(u32, Option<&'a Variable<Pair>>)> = None;
         for &(s, o) in part {
+            if stopped() {
+                return;
+            }
             let (key, other) = if reversed { (o, s) } else { (s, o) };
             let table = match last {
                 Some((k, table)) if k == key => table,
@@ -255,8 +259,12 @@ fn characteristics(round: &mut Round<'_>) {
     });
     // prp-symp: x p y => y p x.
     each_typed(round, vocab::OWL_SYMMETRIC_PROPERTY.0, |round, p, recent| {
+        let mut stopped = round.periodic();
         let Some(so) = round.by_subject(p) else { return };
         for &(x, y) in pairs_for(so, recent) {
+            if stopped() {
+                return;
+            }
             round.emit(y, p, x);
         }
     });
@@ -267,13 +275,16 @@ fn characteristics(round: &mut Round<'_>) {
         let (Some(so), Some(os)) = (round.by_subject(p), round.by_object(p)) else {
             return;
         };
+        if round.closed(p) {
+            return;
+        }
         let derivations = if recent {
             join_views_count(&os.all(), &so.all(), round.cancel())
         } else {
             join_count(os, so, round.cancel())
         };
         if derivations > so.len() {
-            transitive_closure(&so.all(), round.cancel(), |x, z| round.emit(x, p, z));
+            round.close(p, so);
         } else if recent {
             join_views(&os.all(), &so.all(), round.cancel(), |_, x, z| round.emit(x, p, z));
         } else {

@@ -182,12 +182,12 @@ fn eq_ref(round: &mut Round<'_>) {
         .table(same)
         .is_some_and(|t| t.by_subject().stable().iter().any(|part| part.contains(&(same, same))));
     let terms = if stored {
-        terms(store, true)
+        terms(store, true, round.cancel())
     } else if store.tables().any(|(_, table)| {
         let recent = table.by_subject().recent();
         !with_key(recent, same).is_empty() || recent.iter().any(|&(_, o)| o == same)
     }) {
-        let mut all = terms(store, false);
+        let mut all = terms(store, false, round.cancel());
         all.insert(same);
         all
     } else {
@@ -200,7 +200,8 @@ fn eq_ref(round: &mut Round<'_>) {
 
 /// The distinct terms of the store's triples, in any position: of every
 /// part, or of the recent parts only.
-fn terms(store: &Store, recent_only: bool) -> Bits {
+fn terms(store: &Store, recent_only: bool, cancel: Option<&crate::Cancel>) -> Bits {
+    let mut stopped = crate::Cancel::periodic(cancel);
     let mut seen = Bits::default();
     for (p, table) in store.tables() {
         let v = table.by_subject();
@@ -210,6 +211,9 @@ fn terms(store: &Store, recent_only: bool) -> Bits {
                 seen.insert(p);
             }
             for &(s, o) in part {
+                if stopped() {
+                    return Bits::default();
+                }
                 seen.insert(s);
                 seen.insert(o);
             }
@@ -225,15 +229,17 @@ fn terms(store: &Store, recent_only: bool) -> Bits {
 /// triples name `owl:sameAs`, so it is among them as soon as there is one.
 /// A literal or a triple term alone in its class is left out: its triple is
 /// not RDF.
-pub(crate) fn same_as_itself(store: &Store, terms: &Dictionary) -> Vec<u32> {
+pub(crate) fn same_as_itself(store: &Store, terms: &Dictionary, cancel: Option<&crate::Cancel>) -> Vec<u32> {
     let canon = store.canon();
     let same = canon.find(vocab::OWL_SAME_AS.0);
     let stored = store.table(same).map(|t| t.by_subject());
-    let mut all = self::terms(store, false);
+    let mut all = self::terms(store, false, cancel);
     if all.iter().next().is_some() {
         all.insert(same);
     }
+    let mut stopped = crate::Cancel::periodic(cancel);
     all.iter()
+        .take_while(|_| !stopped())
         .filter(|&r| canon.members(r).len() > 1 || terms.kind(TermId(r)).is_subject())
         .filter(|&r| !stored.is_some_and(|v| v.contains(&(r, r))))
         .collect()

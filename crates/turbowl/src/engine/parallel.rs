@@ -19,6 +19,13 @@ use rayon::prelude::*;
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
 use std::sync::Arc;
 
+use crate::Cancel;
+use crate::cancel::CHECK_EVERY;
+
+/// Above this size, a single sort, filter or merge can outlast a deadline.
+/// Sort runs of 256K items (2 MiB for pairs), then merge them in pairs.
+pub(super) const LARGE: usize = 1 << 21;
+
 /// The smallest round that runs in parallel, in tuples: the round's delta
 /// for the rules, its output for the step. Below it, handing work to
 /// threads costs more than it saves. Measured by
@@ -197,6 +204,47 @@ impl Workers {
         items
     }
 
+    /// Sort a large cancellable batch. Each run is bounded, including
+    /// when every tuple has the same key. A stop discards the whole step.
+    pub(super) fn sort_large<T: Ord + Copy + Send + Sync>(
+        &self,
+        parts: &[&[T]],
+        map: impl Fn(T) -> T + Send + Sync,
+        cancel: &Cancel,
+    ) -> Vec<T> {
+        let mut runs: Vec<_> = parts
+            .iter()
+            .flat_map(|p| p.chunks(4 * CHECK_EVERY))
+            .map(|chunk| (chunk, Vec::new()))
+            .collect();
+        self.checking(Some(cancel), |flag| {
+            let cancel = flag.unwrap();
+            self.for_each(&mut runs, |(chunk, sorted)| {
+                if cancel.checkpoint() {
+                    return;
+                }
+                sorted.extend(chunk.iter().copied().map(&map));
+                sorted.sort_unstable();
+                sorted.dedup();
+            });
+            let mut sorted: Vec<_> = runs.into_iter().map(|(_, run)| run).collect();
+            while sorted.len() > 1 {
+                if cancel.checkpoint() {
+                    return Vec::new();
+                }
+                let mut pairs: Vec<_> = sorted.chunks_mut(2).collect();
+                self.for_each(&mut pairs, |pair| {
+                    if let [a, b] = &mut **pair {
+                        *a = merge_slices(a, b, Some(cancel));
+                        *b = Vec::new();
+                    }
+                });
+                sorted = sorted.into_iter().step_by(2).collect();
+            }
+            sorted.pop().unwrap_or_default()
+        })
+    }
+
     /// The items of `parts`, each mapped by `f`, one part after another in
     /// one vector of exactly their length. With threads and many items,
     /// each part is mapped in chunks side by side, straight into the
@@ -283,6 +331,47 @@ impl Workers {
             });
         }
         absent_from(&fresh, known)
+    }
+
+    /// Keep polling a caller's deadline while rayon runs the work. Nested
+    /// splits already have the flag alone. A caller inside rayon must also
+    /// be able to run queued work (even in a one-thread pool).
+    pub(crate) fn checking<'scope, R: Send + 'scope>(
+        &self,
+        cancel: Option<&crate::Cancel>,
+        work: impl FnOnce(Option<&crate::Cancel>) -> R + Send + 'scope,
+    ) -> R {
+        #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+        if self.threaded()
+            && let Some(handle) = cancel.filter(|c| c.has_check())
+        {
+            use std::sync::mpsc::{RecvTimeoutError, sync_channel};
+            use std::time::Duration;
+            let flag = handle.worker();
+            let (tx, rx) = sync_channel(1);
+            let run = |s: &rayon::Scope<'scope>| {
+                s.spawn(move |_| {
+                    let _ = tx.send(work(Some(&flag)));
+                });
+                loop {
+                    if rayon::current_thread_index().is_some() {
+                        rayon::yield_now();
+                    }
+                    match rx.recv_timeout(Duration::from_millis(2)) {
+                        Ok(value) => return value,
+                        Err(RecvTimeoutError::Timeout) => {
+                            handle.check();
+                        }
+                        Err(RecvTimeoutError::Disconnected) => panic!("parallel work panicked"),
+                    }
+                }
+            };
+            return match &self.pool {
+                Pool::Own(pool) => pool.in_place_scope(run),
+                _ => rayon::in_place_scope(run),
+            };
+        }
+        work(cancel)
     }
 
     /// Calls `f` on every item, the items spread over the threads.
@@ -411,16 +500,23 @@ fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(a: &[T], b: &[T], threa
     cuts.dedup();
     let merged: Vec<Vec<T>> = cuts
         .par_windows(2)
-        .map(|w| merge_slices(&long[w[0].0..w[1].0], &short[w[0].1..w[1].1]))
+        .map(|w| merge_slices(&long[w[0].0..w[1].0], &short[w[0].1..w[1].1], None))
         .collect();
     concat(merged)
 }
 
 /// The union of two sorted, duplicate-free slices.
-#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-fn merge_slices<T: Ord + Copy>(mut a: &[T], mut b: &[T]) -> Vec<T> {
+pub(super) fn merge_slices<'a, T: Ord + Copy>(mut a: &'a [T], mut b: &'a [T], cancel: Option<&Cancel>) -> Vec<T> {
+    let mut stopped = Cancel::periodic(cancel);
     let mut out = Vec::with_capacity(a.len() + b.len());
-    while let (Some(&x), Some(&y)) = (a.first(), b.first()) {
+    if a.first().zip(b.last()).is_some_and(|(x, y)| y < x) {
+        std::mem::swap(&mut a, &mut b);
+    }
+    let disjoint = a.last().zip(b.first()).is_some_and(|(x, y)| x < y);
+    while !disjoint && let (Some(&x), Some(&y)) = (a.first(), b.first()) {
+        if stopped() {
+            return Vec::new();
+        }
         match x.cmp(&y) {
             std::cmp::Ordering::Less => {
                 out.push(x);
@@ -437,7 +533,11 @@ fn merge_slices<T: Ord + Copy>(mut a: &[T], mut b: &[T]) -> Vec<T> {
             }
         }
     }
-    out.extend_from_slice(a);
-    out.extend_from_slice(b);
+    for chunk in a.chunks(CHECK_EVERY).chain(b.chunks(CHECK_EVERY)) {
+        if cancel.is_some_and(Cancel::checkpoint) {
+            return Vec::new();
+        }
+        out.extend_from_slice(chunk);
+    }
     out
 }

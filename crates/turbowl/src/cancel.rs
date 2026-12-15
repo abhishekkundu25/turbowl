@@ -28,7 +28,10 @@ pub(crate) const FINDINGS_PER_CHECK: usize = 4096;
 /// [`Reasoner::track_changes`]: crate::Reasoner::track_changes
 /// [`Explainer::explain_cancellable`]: crate::Explainer::explain_cancellable
 #[derive(Debug, Clone, Default)]
-pub struct Cancel(Arc<Inner>);
+pub struct Cancel {
+    inner: Arc<Inner>,
+    worker: bool,
+}
 
 /// The function a handle calls at each check ([`Cancel::with_check`]).
 type Check = Box<dyn Fn() -> bool + Send + Sync>;
@@ -38,6 +41,8 @@ struct Inner {
     tripped: AtomicBool,
     /// Called at each check until the handle trips; true trips it.
     check: Option<Check>,
+    remaining: Option<AtomicUsize>,
+    polls: AtomicUsize,
 }
 
 impl fmt::Debug for Inner {
@@ -67,39 +72,79 @@ impl Cancel {
     /// # assert!(!cancel.is_cancelled());
     /// ```
     ///
-    /// Keep the function cheap. It runs on the calling thread, as often as
-    /// once per join key. With a function, rule families run on that thread
-    /// so they can check it. Large sorts and merges can still use workers.
+    /// The function runs on the calling thread, including while it waits
+    /// for parallel work. Workers read only the shared flag.
     pub fn with_check(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
-        Self(Arc::new(Inner {
-            check: Some(Box::new(check)),
-            ..Inner::default()
-        }))
+        Self {
+            inner: Arc::new(Inner {
+                check: Some(Box::new(check)),
+                ..Inner::default()
+            }),
+            worker: false,
+        }
     }
 
     /// Trips the handle: every run and search it was given stops at its
     /// next check.
     pub fn cancel(&self) {
-        self.0.tripped.store(true, Ordering::Relaxed);
+        self.inner.tripped.store(true, Ordering::Relaxed);
     }
 
     /// True once [`Cancel::cancel`] was called or the handle tripped itself.
     pub fn is_cancelled(&self) -> bool {
-        self.0.tripped.load(Ordering::Relaxed)
+        self.inner.tripped.load(Ordering::Relaxed)
     }
 
     /// A handle that trips itself at its `checks`-th check (0: the first).
     pub(crate) fn after(checks: usize) -> Self {
-        let left = AtomicUsize::new(checks);
-        Self::with_check(move || {
-            left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
-                .is_err()
-        })
+        Self {
+            inner: Arc::new(Inner {
+                remaining: Some(AtomicUsize::new(checks)),
+                ..Inner::default()
+            }),
+            worker: false,
+        }
     }
 
     /// A caller's function must run on the thread that reasons.
     pub(crate) fn has_check(&self) -> bool {
-        self.0.check.is_some()
+        !self.worker && self.inner.check.is_some()
+    }
+
+    /// Share the flag without giving a worker the caller's function.
+    #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+    pub(crate) fn worker(&self) -> Self {
+        Self {
+            inner: self.inner.clone(),
+            worker: true,
+        }
+    }
+
+    /// A block of expensive work, such as a sort run or a large product.
+    pub(crate) fn checkpoint(&self) -> bool {
+        if self.has_check() {
+            self.check()
+        } else {
+            self.is_cancelled()
+        }
+    }
+
+    /// Fine checks inside a step or a rule. Only the calling thread samples
+    /// a deadline. Counted handles count the same outer checks at every
+    /// thread count, independent of how the workers split a round.
+    pub(crate) fn poll(&self) -> bool {
+        self.is_cancelled()
+            || (self.has_check() && self.inner.polls.fetch_add(1, Ordering::Relaxed).is_multiple_of(32) && self.check())
+    }
+
+    /// One local counter across a rule's nested loops, including empty
+    /// products. A flag read per 4096 iterations, never one per pair.
+    pub(crate) fn periodic(cancel: Option<&Self>) -> impl FnMut() -> bool {
+        let mut n = 0usize;
+        move || {
+            n = n.wrapping_add(1);
+            n.is_multiple_of(4096) && cancel.is_some_and(Self::poll)
+        }
     }
 
     /// The check a run or a search makes: true when it must stop.
@@ -107,7 +152,14 @@ impl Cancel {
         if self.is_cancelled() {
             return true;
         }
-        if self.0.check.as_ref().is_some_and(|check| check()) {
+        if self.worker {
+            return false;
+        }
+        let due = self.inner.remaining.as_ref().is_some_and(|left| {
+            left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_err()
+        });
+        if due || self.inner.check.as_ref().is_some_and(|check| check()) {
             self.cancel();
             return true;
         }

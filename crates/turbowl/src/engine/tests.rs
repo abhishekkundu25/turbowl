@@ -122,7 +122,7 @@ fn variable_remap_moves_rewritten_tuples_to_the_delta() {
         let (from, to) = (rng.below(20), rng.below(20));
         let f = |x: u32| if x == from { to } else { x };
         let g = |(a, b): (u32, u32)| (f(a), f(b));
-        var.remap(g);
+        var.remap(g, None).unwrap();
         while var.changed() {}
         let expected = set(seen.iter().map(|&t| g(t)));
         assert_eq!(set(var.all().iter()), expected);
@@ -986,7 +986,7 @@ fn an_index_sorted_in_place_matches_the_deduplicated_sort() {
         assert_eq!(four.sort_dedup(flip), before, "n {n}");
         assert_eq!(before.len(), n, "the flip of distinct pairs is distinct");
         for w in std::iter::once(None).chain(workers.iter().map(Some)) {
-            let index = store::flipped(&parts, w);
+            let index = store::flipped(&parts, w, None);
             assert_eq!(&index[..], &before[..], "n {n}, {w:?}");
             assert!(parallel::strictly_increasing(&index), "n {n}, {w:?}");
             assert_eq!(index.bytes(), n * size_of::<Pair>(), "n {n}, {w:?}: capacity is length");
@@ -995,7 +995,7 @@ fn an_index_sorted_in_place_matches_the_deduplicated_sort() {
         let recent: &[Pair] = so.recent();
         let expected = one.sort_dedup(recent.iter().map(|&(s, o)| (o, s)).collect());
         for w in workers.iter().map(Some) {
-            let index = store::flipped(&[recent], w);
+            let index = store::flipped(&[recent], w, None);
             assert_eq!(&index[..], &expected[..], "n {n}, {w:?}");
             assert_eq!(index.bytes(), size_of_val(recent), "n {n}, {w:?}");
         }
@@ -1157,4 +1157,86 @@ fn a_cancel_inside_a_split_skips_the_remaining_chunks() {
         assert!(result.is_none());
         assert!((1..n).contains(&seen.into_inner()));
     }
+}
+
+#[test]
+fn a_deadline_keeps_parallel_rounds_and_steps() {
+    let mut store = Store::new();
+    store.set_workers(Workers::exactly(2).every_round());
+    store.insert(0, 1, 2);
+    let caller = std::thread::current().id();
+    let cancel = crate::Cancel::with_check(move || {
+        assert_eq!(std::thread::current().id(), caller);
+        false
+    });
+    let rounds = store.run_until(Some(&cancel), |round| {
+        assert!(round.is_parallel());
+        round.tasks(&mut [(), ()], |round, ()| {
+            assert!(!round.stopped());
+            round.emit(2, 1, 3);
+        });
+    });
+    assert_eq!(rounds, Some(2));
+    assert_eq!(store.engaged(), 5);
+}
+
+#[test]
+fn a_table_is_closed_only_if_the_step_added_nothing_else() {
+    let mut store = Store::new();
+    store.set_workers(Workers::exactly(2).every_round());
+    store.extend([(1, 0, 2), (2, 0, 3)]);
+    let rounds = store.run(|round| {
+        let first = round.number() == 1;
+        assert_eq!(round.closed(0), round.number() == 3);
+        if round.closed(0) {
+            assert!(round.store().contains(1, 0, 4));
+            return;
+        }
+        round.tasks(&mut [true, false], |round, close| {
+            if *close {
+                round.close(0, round.by_subject(0).unwrap());
+            } else if first {
+                // The edge and the closure arrive in the same step.
+                round.emit(3, 0, 4);
+            }
+        });
+    });
+    assert_eq!(rounds, 3);
+    assert_eq!(store.len(), 6);
+    store.insert(4, 0, 5);
+    store.run(|round| {
+        if !round.closed(0) {
+            round.close(0, round.by_subject(0).unwrap());
+        }
+    });
+    assert!(store.contains(1, 0, 5));
+}
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+fn a_deadline_can_trip_while_workers_are_busy() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let started = Arc::new(AtomicBool::new(false));
+    let seen = started.clone();
+    let caller = std::thread::current().id();
+    let cancel = crate::Cancel::with_check(move || {
+        assert_eq!(std::thread::current().id(), caller);
+        seen.load(Ordering::Relaxed)
+    });
+    let mut store = Store::new();
+    store.set_workers(Workers::exactly(2).every_round());
+    store.insert(0, 1, 2);
+    let result = store.run_until(Some(&cancel), |round| {
+        round.tasks(&mut [(), ()], |round, ()| {
+            assert_ne!(std::thread::current().id(), caller);
+            started.store(true, Ordering::Relaxed);
+            let start = Instant::now();
+            while !round.stopped() {
+                assert!(start.elapsed().as_secs() < 2, "caller did not poll while waiting");
+                std::thread::yield_now();
+            }
+        });
+    });
+    assert!(result.is_none() && cancel.is_cancelled());
 }

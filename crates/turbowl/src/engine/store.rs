@@ -117,6 +117,8 @@ pub(crate) struct Pending {
     by_object: Vec<u32>,
     /// Pairs of ids to make equal, in the order the rules asked.
     merges: Vec<(u32, u32)>,
+    /// A transitive closure emits exactly the missing pairs, once each.
+    closing: Vec<(u32, usize)>,
 }
 
 /// One predicate's pairs in a [`Pending`].
@@ -170,6 +172,7 @@ impl Pending {
         self.pushed += other.pushed;
         self.by_object.extend(other.by_object);
         self.merges.extend(other.merges);
+        self.closing.extend(other.closing);
     }
 
     /// Queues `batch`, pairs of predicate `p`, moved, not copied.
@@ -229,6 +232,7 @@ impl Pending {
     fn clear(&mut self) {
         self.take();
         self.merges.clear();
+        self.closing.clear();
     }
 
     /// Every pair held, as `(s, p, o)`: slot by slot, in the order the
@@ -266,6 +270,7 @@ impl Pending {
             + profile::hash_bytes(self.index.capacity(), std::mem::size_of::<(u32, usize)>())
             + profile::vec_bytes(&self.by_object)
             + profile::vec_bytes(&self.merges)
+            + profile::vec_bytes(&self.closing)
     }
 }
 
@@ -282,6 +287,8 @@ pub(crate) struct Store {
     active: Vec<usize>,
     is_active: Vec<bool>,
     pending: Pending,
+    /// Tables closed by the preceding round, valid for one round only.
+    closed: Vec<u32>,
     rounds: usize,
     /// Which ids are equal; every stored tuple is in its representatives.
     canon: Canon,
@@ -477,8 +484,7 @@ impl Store {
             }
             rounds += 1;
             self.rounds += 1;
-            // Workers may read the flag, but only the caller runs a check function.
-            let parallel = self.workers.engage(self.delta) && !cancel.is_some_and(Cancel::has_check);
+            let parallel = self.workers.engage(self.delta);
             #[cfg(test)]
             {
                 self.engaged += usize::from(parallel);
@@ -521,7 +527,9 @@ impl Store {
         pending.by_object.sort_unstable();
         pending.by_object.dedup();
         for p in std::mem::take(&mut pending.by_object) {
-            check()?;
+            if cancel.is_some_and(Cancel::poll) {
+                return None;
+            }
             let t = self.table_index(p);
             let table = &mut self.tables[t];
             if table.os.is_none() {
@@ -529,7 +537,7 @@ impl Store {
                 let workers = self.workers.engage(table.so.len()).then_some(&self.workers);
                 let parts: Vec<&[Pair]> = table.so.parts().collect();
                 let mut os = Variable::new();
-                os.insert(flipped(&parts, workers));
+                os.insert(flipped(&parts, workers, cancel));
                 table.os = Some(os);
                 log.sort_ns += start.elapsed_ns();
                 self.activate(t);
@@ -539,7 +547,11 @@ impl Store {
         check()?;
         self.moved.clear();
         let mut constant = false;
+        let mut stopped = Cancel::periodic(cancel);
         for (a, b) in std::mem::take(&mut pending.merges) {
+            if stopped() {
+                return None;
+            }
             constant |= self.canon.merge(a, b, &mut self.moved) == Merged::Constant;
         }
         if constant {
@@ -548,7 +560,7 @@ impl Store {
             return Some(false);
         }
         if !self.moved.is_empty() {
-            self.rewrite(pending);
+            self.rewrite(pending, cancel)?;
             check()?;
         }
 
@@ -559,7 +571,7 @@ impl Store {
         }
         let mut groups = pending.take();
         if !self.canon.is_empty() {
-            canonical(&self.canon, &mut groups);
+            canonical(&self.canon, &mut groups, cancel)?;
         }
         // Tables are made in ascending predicate order, as the step of one
         // thread makes them.
@@ -599,10 +611,11 @@ impl Store {
         debug_assert!(work.next().is_none(), "every table with new pairs is active");
         let workers = &self.workers;
         check()?;
-        if parallel && !cancel.is_some_and(Cancel::has_check) {
+        if parallel {
             // Each table on its own thread, timed on its own.
-            workers.for_each(&mut jobs, |job| job.advance(Some(workers), cancel));
-            check()?;
+            workers.checking(cancel, |flag| {
+                workers.for_each(&mut jobs, |job| job.advance(Some(workers), flag))
+            });
             for job in &jobs {
                 log.sort_ns += job.sort_ns;
                 log.changed_ns += job.changed_ns;
@@ -610,24 +623,41 @@ impl Store {
         } else {
             // On this thread, phase by phase, so that a few clock readings
             // time every table.
-            let workers = parallel.then_some(workers);
+            let workers = None;
             let t0 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.sort(workers));
-            check()?;
+            for job in &mut jobs {
+                if cancel.is_some_and(Cancel::poll) {
+                    return None;
+                }
+                job.sort(workers, cancel);
+            }
             let t1 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.change(workers));
-            check()?;
+            for job in &mut jobs {
+                if cancel.is_some_and(Cancel::poll) {
+                    return None;
+                }
+                job.change(workers, cancel);
+            }
             let t2 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.sort_index(workers));
-            check()?;
+            for job in &mut jobs {
+                if cancel.is_some_and(Cancel::poll) {
+                    return None;
+                }
+                job.sort_index(workers, cancel);
+            }
             let t3 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.change_index(workers));
-            check()?;
+            for job in &mut jobs {
+                if cancel.is_some_and(Cancel::poll) {
+                    return None;
+                }
+                job.change_index(workers, cancel);
+            }
             let t4 = Clock::now();
             log.sort_ns += t0.ns_to(t1) + t2.ns_to(t3);
             log.changed_ns += t1.ns_to(t2) + t3.ns_to(t4);
         }
 
+        check()?;
         let mut changed = false;
         self.delta = 0;
         for job in jobs {
@@ -647,6 +677,16 @@ impl Store {
                 .enumerate()
                 .all(|(t, table)| !table.is_active() || self.is_active[t])
         );
+        // A different rule can add a pair outside the closure. With no
+        // rewrite, the step added every missing pair, so equal counts
+        // prove that it added nothing else.
+        self.closed.clear();
+        for (p, added) in pending.closing.drain(..) {
+            if self.moved.is_empty() && self.table(p).is_some_and(|t| t.so.recent().len() == added) {
+                self.closed.push(p);
+            }
+        }
+        self.closed.sort_unstable();
         // A merge whose rewritten tuples were all known still changes what
         // the stored ones stand for: a rule that reads the moved ids
         // ([`Round::moved`]) gets a round.
@@ -656,10 +696,14 @@ impl Store {
     /// Rewrites the stored tuples after merges: in place for a table whose
     /// predicate is still a representative, into `pending` (and so into the
     /// representative's table) for one whose predicate is not.
-    fn rewrite(&mut self, pending: &mut Pending) {
+    fn rewrite(&mut self, pending: &mut Pending, cancel: Option<&Cancel>) -> Option<()> {
+        let mut stopped = Cancel::periodic(cancel);
         let canon = &self.canon;
         let pair = |(a, b): Pair| (canon.find(a), canon.find(b));
         for t in 0..self.tables.len() {
+            if stopped() {
+                return None;
+            }
             let p = self.predicates[t];
             let to = canon.find(p);
             let table = &mut self.tables[t];
@@ -669,19 +713,23 @@ impl Store {
                 // table builds its own when a rule asks).
                 let moved = std::mem::take(table);
                 for (s, o) in moved.so.all().iter() {
+                    if stopped() {
+                        return None;
+                    }
                     pending.push(to, pair((s, o)));
                 }
                 continue;
             }
-            let mut moved = table.so.remap(pair);
+            let mut moved = table.so.remap(pair, cancel)?;
             if let Some(os) = &mut table.os {
-                moved += os.remap(pair);
+                moved += os.remap(pair, cancel)?;
             }
             if moved > 0 && !self.is_active[t] {
                 self.is_active[t] = true;
                 self.active.push(t);
             }
         }
+        Some(())
     }
 
     fn table_index(&mut self, p: u32) -> usize {
@@ -770,16 +818,21 @@ impl Store {
             + profile::vec_bytes(&self.is_active)
             + self.pending.bytes()
             + profile::vec_bytes(&self.moved)
+            + profile::vec_bytes(&self.closed)
             + profile::vec_bytes(&self.steps)
     }
 }
 
 /// Rewrites a round's output into representatives: each pair, and each
 /// predicate (whose batches then join its representative's).
-fn canonical(canon: &Canon, groups: &mut Vec<(u32, Vec<Vec<Pair>>)>) {
+fn canonical(canon: &Canon, groups: &mut Vec<(u32, Vec<Vec<Pair>>)>, cancel: Option<&Cancel>) -> Option<()> {
+    let mut stopped = Cancel::periodic(cancel);
     for (p, batches) in groups.iter_mut() {
         *p = canon.find(*p);
         for pair in batches.iter_mut().flatten() {
+            if stopped() {
+                return None;
+            }
             *pair = (canon.find(pair.0), canon.find(pair.1));
         }
     }
@@ -792,6 +845,7 @@ fn canonical(canon: &Canon, groups: &mut Vec<(u32, Vec<Vec<Pair>>)>) {
         }
     }
     *groups = merged;
+    Some(())
 }
 
 /// The pairs of `base`, all predicates together.
@@ -858,57 +912,57 @@ impl Job<'_> {
         if cancel.is_some_and(Cancel::is_cancelled) {
             return;
         }
-        self.sort(workers);
+        self.sort(workers, cancel);
         let t1 = Clock::now();
         if cancel.is_some_and(Cancel::is_cancelled) {
             return;
         }
-        self.change(workers);
+        self.change(workers, cancel);
         let t2 = Clock::now();
         if cancel.is_some_and(Cancel::is_cancelled) {
             return;
         }
-        self.sort_index(workers);
+        self.sort_index(workers, cancel);
         let t3 = Clock::now();
         if cancel.is_some_and(Cancel::is_cancelled) {
             return;
         }
-        self.change_index(workers);
+        self.change_index(workers, cancel);
         let t4 = Clock::now();
         self.sort_ns = t0.ns_to(t1) + t2.ns_to(t3);
         self.changed_ns = t1.ns_to(t2) + t3.ns_to(t4);
     }
 
     /// Queues the round's pairs in the table, sorted and deduplicated.
-    fn sort(&mut self, workers: Option<&Workers>) {
+    fn sort(&mut self, workers: Option<&Workers>, cancel: Option<&Cancel>) {
         if let Some(batches) = self.batches.take() {
-            let pairs = sorted_batches(batches, workers);
+            let pairs = sorted_batches(batches, workers, cancel);
             self.pairs = pairs.len();
             self.table.so.insert(pairs);
         }
     }
 
     /// Ends the round for the pairs by subject: the new ones become recent.
-    fn change(&mut self, workers: Option<&Workers>) {
-        self.new = self.table.so.changed_on(workers);
+    fn change(&mut self, workers: Option<&Workers>, cancel: Option<&Cancel>) {
+        self.new = self.table.so.changed_on(workers, cancel);
         self.recent = self.table.so.recent().len();
     }
 
     /// The object index gets what is new by subject, flipped: the same
     /// tuples, so it sorts no pair that is not new.
-    fn sort_index(&mut self, workers: Option<&Workers>) {
+    fn sort_index(&mut self, workers: Option<&Workers>, cancel: Option<&Cancel>) {
         let Table { so, os } = &mut *self.table;
         if let Some(os) = os
             && !so.recent().is_empty()
         {
-            os.insert(flipped(&[&so.recent()[..]], workers));
+            os.insert(flipped(&[&so.recent()[..]], workers, cancel));
         }
     }
 
     /// Ends the round for the object index.
-    fn change_index(&mut self, workers: Option<&Workers>) {
+    fn change_index(&mut self, workers: Option<&Workers>, cancel: Option<&Cancel>) {
         if let Some(os) = &mut self.table.os {
-            self.new |= os.changed_on(workers);
+            self.new |= os.changed_on(workers, cancel);
             self.recent += os.recent().len();
         }
     }
@@ -919,7 +973,16 @@ impl Job<'_> {
 /// given. The parts are a variable's, disjoint and each duplicate-free, so
 /// no two flipped pairs are equal and there is nothing to deduplicate
 /// ([`Workers::sort_distinct`] checks it in debug builds).
-pub(crate) fn flipped(parts: &[&[Pair]], workers: Option<&Workers>) -> Relation<Pair> {
+pub(crate) fn flipped(parts: &[&[Pair]], workers: Option<&Workers>, cancel: Option<&Cancel>) -> Relation<Pair> {
+    if let Some(cancel) = cancel
+        && parts.iter().map(|p| p.len()).sum::<usize>() >= super::parallel::LARGE
+    {
+        return Relation::from_sorted(
+            workers
+                .unwrap_or(&Workers::one())
+                .sort_large(parts, |(s, o)| (o, s), cancel),
+        );
+    }
     let one = Workers::one();
     let workers = workers.unwrap_or(&one);
     let mut pairs = workers.map_parts(parts, |&(s, o)| (o, s));
@@ -928,7 +991,13 @@ pub(crate) fn flipped(parts: &[&[Pair]], workers: Option<&Workers>) -> Relation<
 }
 
 /// The pairs of `batches`, sorted and deduplicated, on `workers` when given.
-fn sorted_batches(batches: Vec<Vec<Pair>>, workers: Option<&Workers>) -> Relation<Pair> {
+fn sorted_batches(batches: Vec<Vec<Pair>>, workers: Option<&Workers>, cancel: Option<&Cancel>) -> Relation<Pair> {
+    if let Some(cancel) = cancel
+        && batches.iter().map(Vec::len).sum::<usize>() >= super::parallel::LARGE
+    {
+        let parts: Vec<_> = batches.iter().map(Vec::as_slice).collect();
+        return Relation::from_sorted(workers.unwrap_or(&Workers::one()).sort_large(&parts, |p| p, cancel));
+    }
     let one = Workers::one();
     Relation::from_sorted(workers.unwrap_or(&one).sort_dedup_batches(batches))
 }
@@ -945,15 +1014,30 @@ pub(crate) struct Round<'a> {
 }
 
 impl<'a> Round<'a> {
+    pub(crate) fn closed(&self, p: u32) -> bool {
+        self.store.closed.binary_search(&p).is_ok()
+    }
+
+    pub(crate) fn close(&mut self, p: u32, pairs: &Variable<Pair>) {
+        let before = self.emitted();
+        super::transitive_closure(&pairs.all(), self.cancel, |x, z| self.emit(x, p, z));
+        self.pending.closing.push((p, self.emitted() - before));
+    }
+
     /// Shared with the joins and the closure. A tripped handle stays tripped
     /// until the round loop discards the output.
     pub(crate) fn cancel(&self) -> Option<&'a Cancel> {
         self.cancel
     }
 
+    /// A local counter for a rule's nested loops, independent of its output.
+    pub(crate) fn periodic(&self) -> impl FnMut() -> bool + use<'a> {
+        Cancel::periodic(self.cancel)
+    }
+
     /// True when this round can abandon its remaining work.
     pub(crate) fn stopped(&self) -> bool {
-        self.cancel.is_some_and(Cancel::check)
+        self.cancel.is_some_and(Cancel::poll)
     }
 
     /// The store, read-only for this round.
@@ -1015,19 +1099,21 @@ impl<'a> Round<'a> {
         let store = self.store;
         let cancel = self.cancel;
         let mut jobs: Vec<(&mut S, Pending)> = states.iter_mut().map(|s| (s, Pending::default())).collect();
-        store.workers.for_each(&mut jobs, |(state, out)| {
-            if cancel.is_some_and(Cancel::check) {
-                return;
-            }
-            f(
-                &mut Round {
-                    store,
-                    pending: out,
-                    parallel: true,
-                    cancel,
-                },
-                state,
-            );
+        store.workers.checking(cancel, |cancel| {
+            store.workers.for_each(&mut jobs, |(state, out)| {
+                if cancel.is_some_and(Cancel::poll) {
+                    return;
+                }
+                f(
+                    &mut Round {
+                        store,
+                        pending: out,
+                        parallel: true,
+                        cancel,
+                    },
+                    state,
+                );
+            })
         });
         if self.stopped() {
             return;
@@ -1103,7 +1189,13 @@ impl<'a> Round<'a> {
 
     /// Sorts and deduplicates `items`, on the workers in a parallel round.
     pub(crate) fn sort_dedup<T: Ord + Copy + Send + Sync + Default>(&self, items: Vec<T>) -> Vec<T> {
-        if self.parallel {
+        if let Some(cancel) = self.cancel
+            && items.len() >= super::parallel::LARGE
+        {
+            let one = Workers::one();
+            let workers = if self.parallel { &self.store.workers } else { &one };
+            workers.sort_large(&[&items], |t| t, cancel)
+        } else if self.parallel {
             self.store.workers.sort_dedup(items)
         } else {
             let mut items = items;
@@ -1116,7 +1208,7 @@ impl<'a> Round<'a> {
     fn split_by<T: Sync, S: Send + Default>(
         &mut self,
         items: &[T],
-        same: impl Fn(&T, &T) -> bool,
+        same: impl Fn(&T, &T) -> bool + Send,
         f: impl Fn(&mut Round<'_>, &[T], &mut S) + Sync + Send,
     ) -> Vec<S> {
         if self.stopped() {
@@ -1140,26 +1232,28 @@ impl<'a> Round<'a> {
         let store = self.store;
         let cancel = self.cancel;
         let parallel = self.parallel;
-        let outs = workers.chunks_by(items, size, same, |chunk| {
-            let mut out = Pending::default();
-            let mut state = S::default();
-            if cancel.is_some_and(Cancel::check) {
-                return (out, state);
-            }
-            f(
-                &mut Round {
-                    store,
-                    pending: &mut out,
-                    parallel,
-                    cancel,
-                },
-                chunk,
-                &mut state,
-            );
-            if parallel && !cancel.is_some_and(Cancel::check) {
-                out.compact();
-            }
-            (out, state)
+        let outs = workers.checking(cancel, |cancel| {
+            workers.chunks_by(items, size, same, |chunk| {
+                let mut out = Pending::default();
+                let mut state = S::default();
+                if cancel.is_some_and(Cancel::checkpoint) {
+                    return (out, state);
+                }
+                f(
+                    &mut Round {
+                        store,
+                        pending: &mut out,
+                        parallel,
+                        cancel,
+                    },
+                    chunk,
+                    &mut state,
+                );
+                if parallel && !cancel.is_some_and(Cancel::poll) {
+                    out.compact();
+                }
+                (out, state)
+            })
         });
         if self.stopped() {
             return Vec::new();

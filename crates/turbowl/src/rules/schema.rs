@@ -65,17 +65,27 @@ pub(crate) fn rules(round: &mut Round<'_>, _cx: &mut Context<'_>) {
 /// intersected with every part of `r`; a match gives both directions, so
 /// the later of the two pairs finds the earlier.
 fn mutual(round: &mut Round<'_>, r: u32, to: u32) {
+    let mut stopped = round.periodic();
     let Some(pairs) = round.by_subject(r) else {
         return;
     };
-    let mut mirrored: Vec<Pair> = pairs.recent().iter().map(|&(a, b)| (b, a)).collect();
+    let mut mirrored = Vec::with_capacity(pairs.recent().len());
+    for chunk in pairs.recent().chunks(crate::cancel::CHECK_EVERY) {
+        if round.stopped() {
+            return;
+        }
+        mirrored.extend(chunk.iter().map(|&(a, b)| (b, a)));
+    }
     if mirrored.is_empty() {
         return;
     }
-    mirrored.sort_unstable();
+    let mirrored = round.sort_dedup(mirrored);
     for part in pairs.parts() {
         let (mut x, mut y) = (&mirrored[..], part);
         while let (Some(&m), Some(&t)) = (x.first(), y.first()) {
+            if stopped() {
+                return;
+            }
             match m.cmp(&t) {
                 Ordering::Less => x = gallop(x, |p| *p < t),
                 Ordering::Greater => y = gallop(y, |p| *p < m),
@@ -109,10 +119,14 @@ fn scm_spo(round: &mut Round<'_>, v: Vocab) {
 /// scm-eqp1: `p1 owl:equivalentProperty p2` → `p1 rdfs:subPropertyOf p2`
 /// and `p2 rdfs:subPropertyOf p1`. Reads the recent pairs.
 fn scm_eqp1(round: &mut Round<'_>, v: Vocab, equivalent_property: u32) {
+    let mut stopped = round.periodic();
     let Some(eqp) = round.by_subject(equivalent_property) else {
         return;
     };
     for &(p1, p2) in eqp.recent().iter() {
+        if stopped() {
+            return;
+        }
         round.emit(p1, v.sub_property_of, p2);
         round.emit(p2, v.sub_property_of, p1);
     }
@@ -237,15 +251,27 @@ impl Restrictions {
         cancel: Option<&crate::Cancel>,
         mut f: impl FnMut(u32, u32),
     ) {
+        let mut stopped = crate::Cancel::periodic(cancel);
         let mut both =
             |k1: u32, k2: u32| join_slices(self.group(k1), self.group(k2), cancel, &mut |_, x1, x2| f(x1, x2));
         if changed {
             let all = relation.all();
             for run in self.keys.chunk_by(|a, b| a == b) {
-                all.for_each_value(run[0], |k2| both(run[0], k2));
+                if stopped() {
+                    return;
+                }
+                for k2 in all.values(run[0]) {
+                    if stopped() {
+                        return;
+                    }
+                    both(run[0], k2);
+                }
             }
         } else {
             for &(k1, k2) in relation.recent().iter() {
+                if stopped() {
+                    return;
+                }
                 both(k1, k2);
             }
         }
@@ -263,6 +289,7 @@ impl Restrictions {
 /// `intersectionOf`, `unionOf`, `rdf:first` or `rdf:rest` pair is recent,
 /// and none in the other rounds.
 fn lists(round: &mut Round<'_>, v: Vocab) {
+    let mut stopped = round.periodic();
     let intersections = round.by_subject(round.constant(vocab::OWL_INTERSECTION_OF.0));
     let unions = round.by_subject(round.constant(vocab::OWL_UNION_OF.0));
     let first = round.by_subject(round.constant(vocab::RDF_FIRST.0));
@@ -286,7 +313,13 @@ fn lists(round: &mut Round<'_>, v: Vocab) {
         let Some(heads) = heads else { continue };
         for part in heads.parts() {
             for &(c, head) in part {
-                for &k in reader.members(head) {
+                if stopped() {
+                    return;
+                }
+                for &k in reader.members(head, round.cancel()) {
+                    if stopped() {
+                        return;
+                    }
                     if intersection {
                         round.emit(c, v.sub_class_of, k);
                     } else {
@@ -328,7 +361,8 @@ struct Cell {
 
 impl Reader<'_> {
     /// The members of the list at `head`, sorted and distinct.
-    fn members(&mut self, head: u32) -> &[u32] {
+    fn members(&mut self, head: u32, cancel: Option<&crate::Cancel>) -> &[u32] {
+        let mut stopped = crate::Cancel::periodic(cancel);
         self.cells.clear();
         self.index.clear();
         self.members.clear();
@@ -337,9 +371,15 @@ impl Reader<'_> {
         let mut tails = Vec::new();
         let mut i = 0;
         while i < self.cells.len() {
+            if stopped() {
+                return &[];
+            }
             tails.clear();
             self.rest.for_each_value(self.cells[i].term, |tail| tails.push(tail));
             for &tail in &tails {
+                if stopped() {
+                    return &[];
+                }
                 if tail == self.nil {
                     self.cells[i].to_nil = true;
                     if !self.nil_is_a_cell {
@@ -357,6 +397,9 @@ impl Reader<'_> {
         while grew {
             grew = false;
             for i in (0..self.cells.len()).rev() {
+                if stopped() {
+                    return &[];
+                }
                 let c = &self.cells[i];
                 if !c.well_formed && c.has_first && (c.to_nil || c.rests.iter().any(|&r| self.cells[r].well_formed)) {
                     self.cells[i].well_formed = true;
@@ -371,6 +414,9 @@ impl Reader<'_> {
             seen[0] = true;
             let mut reached = vec![0];
             while let Some(i) = reached.pop() {
+                if stopped() {
+                    return &[];
+                }
                 let members = &mut self.members;
                 self.first.for_each_value(self.cells[i].term, |k| members.push(k));
                 for &r in &self.cells[i].rests {

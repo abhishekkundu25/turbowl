@@ -24,51 +24,109 @@
 //! Only pairs not in the input are reported, each once, merged against the
 //! node's own successors.
 
+use super::parallel::{LARGE, Workers};
 use super::store::Pair;
 use super::variable::View;
 use crate::Cancel;
 
 const NONE: u32 = u32::MAX;
 
+/// Each adjacency list, set of targets and list of node ids is distinct.
+/// For unusually large lists use the same bounded runs as the step.
+fn sort_nodes(nodes: &mut [u32], cancel: Option<&Cancel>) -> bool {
+    if let Some(cancel) = cancel
+        && nodes.len() >= LARGE
+    {
+        let sorted = Workers::one().sort_large(&[nodes], |x| x, cancel);
+        if cancel.is_cancelled() {
+            return false;
+        }
+        nodes.copy_from_slice(&sorted);
+    } else {
+        nodes.sort_unstable();
+    }
+    true
+}
+
 /// Calls `f(x, z)` once for each pair of the transitive closure of `pairs`
 /// that `pairs` does not hold.
 pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>, mut f: impl FnMut(u32, u32)) {
-    if pairs.is_empty() || cancel.is_some_and(Cancel::check) {
+    if pairs.is_empty() || cancel.is_some_and(Cancel::poll) {
         return;
     }
-    // Dense node numbers, in the order of the term ids.
-    let mut ids: Vec<u32> = pairs.iter().flat_map(|(s, o)| [s, o]).collect();
-    ids.sort_unstable();
-    ids.dedup();
+    // The input tiers are disjoint, each sorted and duplicate-free. Keep
+    // one id per node and build the adjacency lists directly, so even a
+    // dense graph needs no sort over all edges or their endpoints.
+    let mut stopped = Cancel::periodic(cancel);
+    let mut nodes = rustc_hash::FxHashSet::default();
+    for (s, o) in pairs.iter() {
+        if stopped() {
+            return;
+        }
+        nodes.insert(s);
+        nodes.insert(o);
+    }
+    let mut ids: Vec<_> = nodes.into_iter().collect();
+    if !sort_nodes(&mut ids, cancel) {
+        return;
+    }
     let dense = |t: u32| ids.binary_search(&t).expect("a node of the relation") as u32;
-    let (succ_start, succ) = {
-        let mut edges: Vec<Pair> = pairs.iter().map(|(s, o)| (dense(s), dense(o))).collect();
-        edges.sort_unstable();
-        edges.dedup();
-        let mut start = vec![0u32; ids.len() + 1];
-        for &(s, _) in &edges {
-            start[s as usize + 1] += 1;
+    let mut succ_start = vec![0usize; ids.len() + 1];
+    for (s, _) in pairs.iter() {
+        if stopped() {
+            return;
         }
-        for i in 1..start.len() {
-            start[i] += start[i - 1];
+        succ_start[dense(s) as usize + 1] += 1;
+    }
+    for i in 1..succ_start.len() {
+        if stopped() {
+            return;
         }
-        (start, edges.into_iter().map(|e| e.1).collect::<Vec<u32>>())
-    };
-    let out = |v: u32| &succ[succ_start[v as usize] as usize..succ_start[v as usize + 1] as usize];
+        succ_start[i] += succ_start[i - 1];
+    }
+    let mut fill = succ_start.clone();
+    let mut succ = vec![0; pairs.len()];
+    for (s, o) in pairs.iter() {
+        if stopped() {
+            return;
+        }
+        let pos = &mut fill[dense(s) as usize];
+        succ[*pos] = dense(o);
+        *pos += 1;
+    }
+    for row in succ_start.windows(2) {
+        if stopped() {
+            return;
+        }
+        if !sort_nodes(&mut succ[row[0]..row[1]], cancel) {
+            return;
+        }
+    }
+    let out = |v: u32| &succ[succ_start[v as usize]..succ_start[v as usize + 1]];
 
-    let comp = components(ids.len(), &out);
-    let count = comp.iter().map(|&c| c + 1).max().unwrap_or(0) as usize;
+    let Some((comp, count)) = components(ids.len(), &out, &mut stopped) else {
+        return;
+    };
     // The members of each component, by component.
     let mut member_start = vec![0u32; count + 1];
     for &c in &comp {
+        if stopped() {
+            return;
+        }
         member_start[c as usize + 1] += 1;
     }
     for i in 1..member_start.len() {
+        if stopped() {
+            return;
+        }
         member_start[i] += member_start[i - 1];
     }
     let mut members = vec![0u32; ids.len()];
     let mut fill = member_start.clone();
     for (v, &c) in comp.iter().enumerate() {
+        if stopped() {
+            return;
+        }
         members[fill[c as usize] as usize] = v as u32;
         fill[c as usize] += 1;
     }
@@ -81,7 +139,7 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>
     let mut next: Vec<u32> = Vec::new();
     let mut targets: Vec<u32> = Vec::new();
     for c in 0..count as u32 {
-        if cancel.is_some_and(Cancel::check) {
+        if cancel.is_some_and(Cancel::poll) {
             return;
         }
         let start = reach.len();
@@ -89,6 +147,9 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>
         next.clear();
         for &v in members_of(c) {
             for &w in out(v) {
+                if stopped() {
+                    return;
+                }
                 let d = comp[w as usize];
                 if d == c {
                     cyclic = true;
@@ -97,15 +158,30 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>
                 }
             }
         }
-        next.sort_unstable_by(|a, b| b.cmp(a));
-        next.dedup();
-        for &d in &next {
+        if let Some(cancel) = cancel
+            && next.len() >= LARGE
+        {
+            next = Workers::one().sort_large(&[&next], |x| x, cancel);
+            if cancel.is_cancelled() {
+                return;
+            }
+        } else {
+            next.sort_unstable();
+            next.dedup();
+        }
+        for &d in next.iter().rev() {
+            if stopped() {
+                return;
+            }
             if mark[d as usize] == c {
                 continue;
             }
             mark[d as usize] = c;
             reach.push(d);
             for i in reach_start[d as usize]..reach_start[d as usize + 1] {
+                if stopped() {
+                    return;
+                }
                 let e = reach[i];
                 if mark[e as usize] != c {
                     mark[e as usize] = c;
@@ -117,19 +193,27 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>
 
         targets.clear();
         for &d in &reach[start..] {
+            if stopped() {
+                return;
+            }
             targets.extend_from_slice(members_of(d));
         }
         if cyclic {
             targets.extend_from_slice(members_of(c));
         }
-        targets.sort_unstable();
+        if !sort_nodes(&mut targets, cancel) {
+            return;
+        }
         // A cycle can put the entire graph in one component.
         for &x in members_of(c) {
-            if cyclic && cancel.is_some_and(Cancel::check) {
+            if cyclic && cancel.is_some_and(Cancel::poll) {
                 return;
             }
             let mut known = out(x);
             for &z in &targets {
+                if stopped() {
+                    return;
+                }
                 while known.first().is_some_and(|&k| k < z) {
                     known = &known[1..];
                 }
@@ -144,7 +228,11 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>
 /// Tarjan's strongly connected components of the graph on `n` nodes whose
 /// successors `out` gives, iteratively: each node's component number, the
 /// components numbered as they finish (a component after those it reaches).
-fn components<'a>(n: usize, out: &impl Fn(u32) -> &'a [u32]) -> Vec<u32> {
+fn components<'a>(
+    n: usize,
+    out: &impl Fn(u32) -> &'a [u32],
+    stopped: &mut impl FnMut() -> bool,
+) -> Option<(Vec<u32>, usize)> {
     let mut index = vec![NONE; n];
     let mut low = vec![0u32; n];
     let mut comp = vec![NONE; n];
@@ -153,6 +241,9 @@ fn components<'a>(n: usize, out: &impl Fn(u32) -> &'a [u32]) -> Vec<u32> {
     let mut path: Vec<(u32, usize)> = Vec::new();
     let (mut counter, mut finished) = (0u32, 0u32);
     for root in 0..n as u32 {
+        if stopped() {
+            return None;
+        }
         if index[root as usize] != NONE {
             continue;
         }
@@ -162,6 +253,9 @@ fn components<'a>(n: usize, out: &impl Fn(u32) -> &'a [u32]) -> Vec<u32> {
         stack.push(root);
         path.push((root, 0));
         while let Some(&mut (v, ref mut next)) = path.last_mut() {
+            if stopped() {
+                return None;
+            }
             let successors = out(v);
             if let Some(&w) = successors.get(*next) {
                 *next += 1;
@@ -182,6 +276,9 @@ fn components<'a>(n: usize, out: &impl Fn(u32) -> &'a [u32]) -> Vec<u32> {
             }
             if low[v as usize] == index[v as usize] {
                 while let Some(w) = stack.pop() {
+                    if stopped() {
+                        return None;
+                    }
                     comp[w as usize] = finished;
                     if w == v {
                         break;
@@ -191,7 +288,7 @@ fn components<'a>(n: usize, out: &impl Fn(u32) -> &'a [u32]) -> Vec<u32> {
             }
         }
     }
-    comp
+    Some((comp, finished as usize))
 }
 
 #[cfg(test)]
