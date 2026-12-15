@@ -1,140 +1,224 @@
 # Cancellation inside a round
 
 2026-12-15, issue [#5](https://github.com/abhishekkundu25/turbowl/issues/5).
-Apple M6, 12 cores, 32 GiB, macOS 27.2.1, Rust 1.99.0. Release builds
-with the repository's fat LTO. The baseline is `main` at `50ece4e`.
+Apple M6, 12 cores, 32 GiB, macOS 27.2.1, Rust 1.99.0, release builds
+with fat LTO. The original baseline is `main` at `50ece4e`. The review
+baseline is `df293901`, the first implementation of this change.
+The revised code is `5af7c0a`. All full-run comparisons are indicative.
 
-## Stop points
+## What changed after review
 
-- The transitive closure checks each strongly connected component before
-  computing what it reaches. For a cycle it also checks each source node,
-  since one component can contain the whole graph.
-- A merge join checks each group, including the pass that estimates the
-  number of derivations. Within one large product it checks every block
-  of at most 65,536 pairs. A split uses the same limit on input items,
-  even on one thread. A split by key finishes the key at the cut.
-- The store checks between rule families and before applying their output.
-  A step checks between building indexes, rewriting, sorting and advancing
-  tables. An individual sort, merge or index build can still delay a stop.
-- Diagnostics check in batches of 4,096 findings, including inside one
-  finding's expansion over equality classes. The run checks once more
-  before it publishes the result.
+The first implementation kept a callback on its caller by turning off
+parallel rules and table jobs. The test for parallel execution failed
+at `round.is_parallel()`. With 200,000 subjects of a functional property
+on one thread it called the function 200,070 times. A 20 ms deadline
+on one individual with 10,000 values and maximum cardinality one
+returned 183 ms late. These are individual failing release tests. The
+tables below give repeated measurements.
 
-A plain handle reads one relaxed atomic at a check. The test counter is
-now a `with_check` function. To keep that function on the calling thread,
-a run with a function executes its rules on that thread. Large sorts and
-merges can still use workers. A plain handle keeps parallel rule evaluation.
+- Worker selection now depends on the configured threads and the amount
+  of work. While waiting for parallel jobs the caller polls its function
+  every 2 ms. The workers read the shared flag. No timer thread is needed.
+  A plain handle reads one relaxed atomic per check. The chaos counter
+  counts outer checks on the caller, independent of scheduling.
+- A join accounts for key comparisons, including gallops, and the size
+  of each matched product. It checks at the next key after 65,536 units
+  of work. A larger product checks in blocks of at most 65,536 pairs.
+  A split uses at most that many input items, extended to the end of a
+  run when equal keys must stay together.
+- Graph setup now collects distinct nodes and builds adjacency lists
+  directly from the disjoint input tiers. The graph walks, including
+  Tarjan's search and popping a component, check in blocks of 4,096
+  iterations. Reachability also checks each component and each source
+  of a cycle. A closure emits each missing pair exactly once. If the
+  next step adds exactly that many distinct pairs and no id moved,
+  nothing else extended that closure. The next round skips it. The test
+  also adds an outside edge in the same step and another on a later run.
+- Table jobs check each phase on each table. At 2,097,152 items, large
+  cancellable sorts use runs of at most 262,144 items (2 MiB of pairs).
+  Merging, filtering, rewriting and canonicalisation check within the
+  table. This also covers the object index and the final move to stable
+  storage.
+- Nested rule loops use a local counter across their work. These include
+  keys, cardinalities, restrictions, symmetry, lists, property chains,
+  schema rules and consistency checks. Fine checks read the flag every
+  4,096 iterations and sample a caller function once in 32 checks.
+  Expensive blocks such as sort runs get their own check. Diagnostics
+  check every 4,096 findings, including within one expansion. The final
+  counts after a merge and the recording of changes also check.
+- The checks are cooperative. A single allocation, a sort run or a
+  library operation already in progress can delay a stop. Loops over
+  fixed rule alternatives are bounded by the rule program. The number
+  of stable tiers grows logarithmically. The work over pairs inside
+  those tiers is the part that needs checks.
 
-## Cancellation and the next run
+## Cancellation and retry
 
-The public test `a_cancel_during_transitive_closure_stops_within_50_ms`
-failed on the unchanged engine before the fix. All five trials exceeded
-50 ms. The median was 367 ms (353–392 ms).
+The original [seven alternating runs](data/2026-12-15-cancel-inside-round/latency.csv)
+at a 25 ms trip on the 8,000-link transitive chain gave 325.24 ms
+(320.53–333.75) on main and 20.54 µs (8.79–30.96) on `df293901`.
+The one-minute load average was 12.80–13.74. That early trip missed
+the later index build and the redundant closure.
 
-After the fix I alternated the same test on main and the branch seven
-times. The one-minute load average was 12.80–13.74. Both sides load
-8,000 `owl:TransitiveProperty` links before timing. A second thread
-sleeps 25 ms, then timestamps the trip. The test measures until the call
-returns `Cancelled`, including disposal of the partial result.
+Five pairs per row, `df293901` then this revision, on the same Mac.
+The one-minute load average at launch was 5.61–6.20. The clock starts
+after loading. An external trip measures from the actual call to
+`cancel()`, a deadline from the requested instant. Delays include
+discarding partial results. Times are in ms, median (minimum–maximum).
+A run that finished before a trip does not contribute a latency sample.
+[Samples](data/2026-12-15-cancel-inside-round/offsets.csv).
 
-| Delay after the trip | Median | Range | Passed |
-|---|---:|---:|---:|
-| Main | 325.238 ms | 320.526–333.755 ms | 0/7 |
-| Branch | 20.541 µs | 8.792–30.958 µs | 7/7 |
-| Branch, deadline at 25 ms | 13.125 µs | 4.916–17.083 µs | 7/7 |
+| Input | Offset ms | Threads | Trip | Review baseline ms | Revision ms | Revision stops |
+|---|---:|---|---|---:|---:|---:|
+| chain | 25 | all | cancel | 0.018 (0.011–0.027) | 0.008 (0.007–0.013) | 5/5 |
+| chain | 300 | all | deadline | 44.161 (38.521–50.717) | 3.444 (1.199–6.762) | 5/5 |
+| chain | 600 | one | cancel | 456.314 (5.436–456.827) | 0.051 (0.043–1.472) | 5/5 |
+| chain | 900 | one | deadline | 171.177 (162.472–179.956) | 1.536 (0.300–2.635) | 5/5 |
+| chain | 600 | all | deadline | 994.164 (966.309–1012.828) | 7.553 (6.429–14.823) | 5/5 |
+| chain | 900 | all | deadline | 679.494 (666.123–707.494) | finished | 0/5 |
+| max | 20 | one | deadline | 169.730 (167.051–174.333) | 0.219 (0.100–0.252) | 5/5 |
 
-The deadline row measures the time past the deadline. Main already
-fails the first assertion, before that case. The load and times are in
-[latency.csv](data/2026-12-15-cancel-inside-round/latency.csv).
+At 900 ms with all cores, all five revised runs had already finished.
+They took 736.64 ms (732.88–774.55). Of the 25 chain stops measured on
+this revision, the longest took 14.823 ms. Offsets sample a
+running clock. Their alignment with a particular step depends on machine
+speed and scheduling. The cardinality case uses complete switches and
+10,000 values on one individual.
 
-On the 700-link `rdfs:subClassOf` chain with 100 members at the start,
-the deadline was a tenth of a fresh run. On the branch seven runs
-stopped in 22.34 ms (21.48–22.93 ms) against full runs of 223.29 ms
-(214.74–229.25 ms). Every retry matched a fresh summary, every triple
-and all diagnostics.
+The Cargo test in [cancel.rs](../../crates/turbowl/tests/cancel.rs)
+checks four offsets, alternating an external trip and a deadline. Each
+time, the cancelled run exposes no triples or diagnostics and cannot
+explain a triple. The retry matches the summary, diagnostics and
+byte-for-byte snapshot of a fresh run, including both indexes of the
+32,004,003-triple closure. The smaller cases sweep every caller check on
+acyclic and cyclic chains, a 260 × 260 join through a single class,
+a 65,537-row domain split and a finding expanded over an 80-member
+equality class. The engine tests also exercise a callback on the caller
+while two workers are busy.
 
-A separate [test](data/2026-12-15-cancel-inside-round/retry.rs) keeps
-two complete 8,000-link closures in memory so the routine suite need
-not. After a deadline the reads were empty and the explainer returned
-`NotReasoned`. The next run matched a fresh run on all 32,004,003
-triples, the summary and the empty diagnostics. Its profile shows
-31,988,001 new pairs after round four, which took 180 ms in that run.
-Checking only before round five would also wait for the step that sorts
-and indexes those pairs. These are cooperative checks. The latency test
-covers that derivation, not an arbitrary point inside a sort or the
-construction of a dense graph.
+## Verification
 
-```sh
-cargo build --release --locked
-rustc --edition=2024 --test -C opt-level=3 -C lto=fat -C codegen-units=1 \
-  -L dependency=target/release/deps --extern turbowl=target/release/libturbowl.rlib \
-  docs/verification/data/2026-12-15-cancel-inside-round/retry.rs -o target/retry
-timeout 120 target/retry --nocapture
-```
+- The locked release build, formatting, workspace Clippy with warnings
+  denied and the WebAssembly check passed.
+- All 460 core package tests passed across 379 unit tests, 74 integration
+  tests and seven doctests. The generated parser comparison timed out
+  with other jobs and passed alone. The parsing and parallel-threshold timings
+  failed during concurrent work and passed separately. A proof-search
+  timing test took 11.48 ms against 10 ms under load and passed on the
+  serial rerun of the 19 cancellation tests. The change-recording test
+  now compares schedule-independent counts. It separately verifies that
+  callbacks ran only on the caller. The old assertion saw 31 calls while
+  tracking and 32 without tracking because the waits differed.
+- All 35 CLI tests and 815 Python tests passed. RDFLib issued six
+  warnings about an invalid boolean.
+- All ten chaos tests passed. The six shards ran 400 full, 400
+  incremental and 200 removal iterations. Of these, 995 fit the
+  reference evaluator. They recorded 651 cancelled runs and checked
+  13,015 proofs. The parallel twin forces a parallel round even on tiny
+  inputs. The cancellation point is drawn below 16 or 128 outer checks.
+- All 60 standard oracle tests passed with missing tools treated as
+  errors. The generated comparison matched Nemo on 149 of 150 default
+  and 145 of 150 complete inputs. The remainder exceeded the reference
+  limit. The generated comparison and Soda Hall hit the 120 s timeout
+  during earlier concurrent work. Both passed when rerun separately.
+- The slow tier covered five Brick cases and all 108 building models
+  in both configurations. Each invocation used `ORACLE_SLOW=1` and
+  `timeout 120`. For the building models a temporary harness ran the
+  original `support::data::check` for one filename per process.
 
-## Correctness
+## Keeping large merges parallel
 
-- Release build, formatting, workspace and core/CLI Clippy with warnings
-  denied, and the WebAssembly build passed.
-- 452 library package tests including doctests, 35 CLI tests and 815 Python
-  tests passed. RDFLib warned six times about the invalid boolean `yes`.
-- All ten chaos tests passed. Of 1,000 generated iterations (400 full,
-  400 incremental and 200 removal), 995 fit the reference evaluator.
-  The six shards recorded 825 cancellations and checked 13,015 proofs.
-- The standard oracle suite passed (60 tests, missing tools treated as
-  errors). The generated reference test compared 149 of 150 default
-  and 145 of 150 complete inputs with Nemo. The rest exceeded the
-  reference evaluator's limit.
-- The slow tier passed all five Brick cases and all 108 building models,
-  in both configurations. To stay within 120 seconds per process I
-  split the building test by input filename in a temporary test binary.
-  Each invocation called the original `support::data::check` with
-  `ORACLE_SLOW=1`. The reports cover every fetched building once.
+The [first rerun](data/2026-12-15-cancel-inside-round/initial-callback.csv)
+on `c167d6b` exposed a separate cost on LUBM-50. With all cores and
+default switches, the median over five pairs was 121.46 ms
+(115.55–137.62) on main and 150.32 ms (147.11–155.06) on that branch.
+The one-minute load average was 4.90–7.80. The branch ran the round in
+parallel but merged and filtered large tables on a single worker. The
+final revision uses the parallel merge and filter for those tables too.
+Sorted runs that do not overlap only need a copy. The tests compare
+merges and filters with and without a handle against the same set
+operations. The [first offset samples](data/2026-12-15-cancel-inside-round/initial-offsets.csv)
+also predate this last change.
 
-## Reasoning and memory
+## Callback cost
 
-**Within the spread of main — to confirm on a quiet machine.** The
-maintainer requested indicative measurements under load. No other build
-or test in this worktree ran beside the benchmark.
+Five pairs per row, main then branch, alternating processes. The one-minute
+load average before and after each invocation was 5.24–8.19. No
+test or build in this worktree ran beside the measurements. The harness
+loaded the benchmark ontology and generated LUBM data with `load_file`
+before starting the timer. It timed only `reason_cancellable` with
+a function that increments a relaxed atomic counter and compares
+`Instant::now()` with a 60-second deadline. The functional property case
+used 200,000 subjects with the same object. Each pair agreed on base,
+inferred, diagnostics and round counts. Times in ms and calls are medians
+(minimum–maximum). [Samples](data/2026-12-15-cancel-inside-round/callback.csv).
 
-The scenarios and repetitions follow the cancellation ticket 04. For
-each scenario, configuration and thread mode, alternate one invocation
-of main and one of the branch. Use `turbowl-bench --engines turbowl
---runs 1 --threads one --only <scenario> --json <file>`, adding
-`--complete` for complete and using `--threads all` for all cores.
-The bench measures ordinary `reason()` without a handle. Each side
-runs five times on one thread and ten times on all cores. Each row
-shows the median (minimum–maximum) of reasoning time in milliseconds
-and of lifetime peak physical footprint in MiB. The samples include
-the closure count checked against the count from reading the triples.
-
-The one-minute load average before and after each invocation ranged
-from 4.30 to 12.80. All 120 pairs agreed on the number of triples.
-See [the individual runs](data/2026-12-15-cancel-inside-round/paired.csv)
-for the load on each side, loading times, counts and peaks.
-
-| Switches | Threads | Scenario | Main ms | Branch ms | Main MiB | Branch MiB |
+| Input | Switches | Threads | Main ms | Branch ms | Main calls | Branch calls |
 |---|---|---|---:|---:|---:|---:|
-| default | one | brick-small1 | 2.35 (2.34–4.81) | 2.52 (2.35–3.25) | 5.80 (5.72–6.05) | 5.78 (5.77–5.80) |
-| default | one | brick-soda-hall | 4.70 (4.64–5.10) | 4.80 (4.61–4.97) | 6.81 (6.75–6.86) | 6.83 (6.75–6.84) |
-| default | one | lubm-1 | 6.17 (6.03–6.33) | 6.23 (6.03–6.31) | 25.33 (25.28–25.38) | 25.34 (25.33–25.34) |
-| default | one | lubm-50 | 411.13 (408.53–413.88) | 408.80 (406.91–413.96) | 459.45 (459.44–459.47) | 459.45 (459.42–461.00) |
-| default | all | brick-small1 | 2.45 (2.30–2.67) | 2.34 (2.29–2.56) | 5.78 (5.70–5.83) | 5.77 (5.70–5.80) |
-| default | all | brick-soda-hall | 4.76 (4.62–5.76) | 4.68 (4.65–4.99) | 6.79 (6.72–6.88) | 6.84 (6.72–6.88) |
-| default | all | lubm-1 | 6.01 (5.68–6.28) | 5.72 (5.51–6.91) | 34.85 (32.55–35.30) | 33.73 (32.53–34.89) |
-| default | all | lubm-50 | 108.78 (102.74–114.72) | 108.04 (104.63–120.00) | 518.89 (517.36–523.55) | 519.27 (516.75–524.70) |
-| complete | one | brick-small1 | 6.24 (5.98–6.31) | 6.00 (5.94–6.45) | 6.95 (6.94–7.02) | 6.95 (6.91–7.03) |
-| complete | one | brick-soda-hall | 11.28 (11.07–11.64) | 11.28 (11.10–13.04) | 10.50 (10.48–10.56) | 10.50 (10.42–10.55) |
-| complete | one | lubm-1 | 30.14 (29.91–31.04) | 30.63 (29.77–30.86) | 37.84 (37.83–37.88) | 37.91 (37.86–37.92) |
-| complete | one | lubm-50 | 2189.63 (2179.45–2210.11) | 2186.78 (2178.16–2206.60) | 945.13 (862.80–945.19) | 945.20 (945.17–945.25) |
-| complete | all | brick-small1 | 6.05 (5.97–6.81) | 6.04 (5.94–7.93) | 6.95 (6.92–7.02) | 6.97 (6.94–7.02) |
-| complete | all | brick-soda-hall | 9.19 (8.72–10.96) | 9.08 (8.57–11.11) | 14.38 (13.23–14.73) | 14.11 (13.70–14.34) |
-| complete | all | lubm-1 | 18.37 (16.75–19.94) | 18.75 (17.03–19.35) | 50.83 (49.19–53.11) | 48.57 (47.16–51.08) |
-| complete | all | lubm-50 | 960.94 (944.83–1066.93) | 972.57 (948.24–1067.57) | 1549.59 (1548.08–1553.02) | 1549.19 (1546.27–1550.83) |
+| Functional | default | one | 1.27 (1.11–1.89) | 1.53 (1.25–1.57) | 4 (4–4) | 37 (37–37) |
+| LUBM-10 | default | all | 26.04 (23.79–27.87) | 24.74 (23.87–28.14) | 7 (7–7) | 46 (46–49) |
+| LUBM-10 | default | one | 77.98 (74.59–81.06) | 78.26 (77.68–79.22) | 7 (7–7) | 192 (192–192) |
+| LUBM-10 | complete | all | 173.35 (169.53–174.74) | 177.26 (175.02–180.10) | 7 (7–7) | 147 (147–148) |
+| LUBM-10 | complete | one | 394.84 (391.93–399.46) | 398.00 (395.48–401.39) | 7 (7–7) | 646 (646–646) |
+| LUBM-50 | default | all | 107.34 (105.84–111.74) | 117.09 (115.26–118.02) | 7 (7–7) | 76 (73–77) |
+| LUBM-50 | default | one | 436.45 (427.34–457.43) | 416.40 (410.29–419.76) | 7 (7–7) | 1485 (1485–1485) |
+| LUBM-50 | complete | all | 1014.74 (997.00–1027.03) | 1027.40 (1025.20–1055.81) | 7 (7–7) | 563 (559–569) |
+| LUBM-50 | complete | one | 2314.56 (2293.27–2366.09) | 2328.02 (2300.55–2379.27) | 7 (7–7) | 5241 (5241–5241) |
 
-Both builds reported the same round count and the same bytes held at
-the end of each scenario. Peak memory includes temporary allocations.
-In particular, complete LUBM-50 on one thread had two low main peaks
-near 863 MiB. Its other three main peaks and all five branch peaks were
-near 945 MiB. Both builds held 483,248,492 bytes after each of these
-runs. The cause of the two lower peaks is unknown.
+On all cores with the default switches, LUBM-50 took 9.1% more time
+at the median (117.09 / 107.34). With complete switches the gap was
+1.2% (1,027.40 / 1,014.74). For LUBM-10 complete and LUBM-50 default
+on all cores, every branch time was above the main range. The callback
+count on one thread depends on the work done. On all cores it also
+depends on how long the caller waits. The functional property case went
+from 200,070 calls on the reviewed code to 37 on this revision.
+
+## Reasoning without a handle
+
+The cancellation ticket scenarios use `turbowl-bench` with
+`--engines turbowl --runs 1 --only <scenario> --threads one` or `all`,
+with `--complete` for complete. Each pair runs main then this revision in separate
+processes. Five pairs for one thread and ten for all cores. One-minute
+load average 3.38–5.66 before and after each run. The [samples](data/2026-12-15-cancel-inside-round/no-handle.csv)
+include peak physical footprint and closure counts. Each pair agreed on
+closure size. Times and peaks are medians (minimum–maximum).
+
+| Input | Switches | Threads | Main ms | Branch ms | Main MiB | Branch MiB |
+|---|---|---|---:|---:|---:|---:|
+| brick-small1 | default | one | 2.72 (2.63–2.91) | 2.61 (2.39–3.43) | 5.77 (5.77–5.84) | 5.83 (5.80–5.88) |
+| brick-soda-hall | default | one | 4.97 (4.90–8.46) | 5.32 (5.15–5.65) | 6.83 (6.77–6.84) | 6.80 (6.75–6.80) |
+| lubm-1 | default | one | 6.66 (6.57–6.79) | 6.79 (6.67–7.29) | 25.34 (25.30–25.36) | 25.42 (25.39–25.44) |
+| lubm-50 | default | one | 449.77 (440.75–455.82) | 436.91 (435.31–449.73) | 459.44 (459.44–460.99) | 455.05 (455.03–455.13) |
+| brick-small1 | default | all | 2.44 (2.32–2.69) | 2.58 (2.33–2.80) | 5.77 (5.70–5.84) | 5.81 (5.78–5.83) |
+| brick-soda-hall | default | all | 4.88 (4.70–6.18) | 5.09 (4.74–5.53) | 6.78 (6.70–6.86) | 6.80 (6.75–6.88) |
+| lubm-1 | default | all | 6.00 (5.76–7.22) | 6.05 (5.87–7.41) | 34.45 (32.05–35.20) | 34.13 (32.66–35.58) |
+| lubm-50 | default | all | 107.88 (104.92–110.71) | 109.31 (104.05–124.32) | 519.16 (515.74–523.44) | 521.77 (517.88–526.16) |
+| brick-small1 | complete | one | 6.46 (6.05–7.39) | 6.78 (6.27–8.33) | 6.98 (6.94–7.00) | 7.02 (6.98–7.03) |
+| brick-soda-hall | complete | one | 12.54 (12.02–13.05) | 12.79 (12.07–13.89) | 10.56 (10.52–10.58) | 10.52 (10.48–10.55) |
+| lubm-1 | complete | one | 34.30 (33.22–35.50) | 33.48 (32.66–38.68) | 37.86 (37.86–37.88) | 37.86 (37.84–37.89) |
+| lubm-50 | complete | one | 2399.54 (2367.08–2411.76) | 2396.14 (2322.62–2500.66) | 945.19 (945.13–945.20) | 947.88 (947.86–948.02) |
+| brick-small1 | complete | all | 6.42 (6.09–7.02) | 6.62 (6.31–7.43) | 6.95 (6.92–7.02) | 7.02 (6.92–7.06) |
+| brick-soda-hall | complete | all | 9.39 (8.70–10.81) | 9.82 (9.34–10.68) | 14.10 (13.38–14.52) | 14.36 (13.86–14.58) |
+| lubm-1 | complete | all | 18.89 (18.00–21.02) | 18.77 (17.93–20.43) | 50.29 (47.33–52.50) | 50.43 (48.86–53.27) |
+| lubm-50 | complete | all | 1065.00 (1030.21–1247.28) | 1057.43 (1027.94–1111.78) | 1550.47 (1547.70–1553.39) | 1545.35 (1541.61–1559.19) |
+
+All 120 pairs agreed on closure size. Without a handle the LUBM-50
+default median on all cores was 109.31 ms against 107.88 ms on main.
+With complete switches it was 1,057.43 ms against 1,065.00 ms. These
+measurements used the benchmark runner. The separate callback harness
+used different processes and a different load.
+
+## Original benchmark without a handle
+
+The [original samples](data/2026-12-15-cancel-inside-round/paired.csv)
+compare `reason()` on main and `df293901`. They cover the four cancellation
+ticket scenarios, default and complete, five alternating pairs on one
+thread and ten on all cores. The one-minute load average was 4.30–12.80.
+All 120 pairs agreed on closure size. Those measurements predate the
+review fixes and do not measure callback overhead.
+
+## Open for the maintainer
+
+**Within the spread of main — to confirm on a quiet machine.** Repeat
+the paired runs below load average 1 before drawing a conclusion about
+normal-run cost. The measurements above were authorised under load.
