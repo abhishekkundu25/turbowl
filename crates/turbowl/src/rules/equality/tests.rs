@@ -313,3 +313,21 @@ fn the_harness_expands_as_the_reasoner_does() {
     assert!(run.has("ex:b ex:p ex:c"));
     assert!(run.has("ex:b owl:sameAs ex:a"));
 }
+
+#[test]
+fn a_cancel_stops_the_expansion_of_a_single_finding() {
+    let mut canon = crate::engine::Canon::default();
+    let mut moved = Vec::new();
+    for i in 1..128 {
+        canon.merge(0, i, &mut moved);
+    }
+    let finding = super::Finding {
+        code: "eq-diff1",
+        terms: vec![0, 0],
+    };
+    let mut expanded = Vec::new();
+    // Pass the first check for each term, then stop inside the product.
+    let cancel = crate::profile::cancel_after(2);
+    assert!(super::expand_finding(&canon, &finding, &mut expanded, Some(&cancel)).is_none());
+    assert!((1..128 * 128).contains(&expanded.len()));
+}

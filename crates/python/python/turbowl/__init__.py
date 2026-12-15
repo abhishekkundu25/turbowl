@@ -115,8 +115,8 @@ Cancellation
     :meth:`Reasoner.reason`, :meth:`Reasoner.explain` and
     :meth:`Reasoner.explain_diagnostic` take a :class:`Cancel`, which any
     thread can trip; the call then stops and raises :class:`CancelledError`.
-    A run checks it before each round, a proof search between its steps
-    and while it builds the proof.
+    A run checks it inside rounds and while it expands diagnostics.
+    A proof search checks between steps and while it builds the proof.
     Ctrl+C stops them too, and raises ``KeyboardInterrupt``::
 
         cancel = turbowl.Cancel()
@@ -416,7 +416,7 @@ class Cancel:
 
     def cancel(self) -> None:
         """Trips the handle: the calls it was given stop at their next
-        check (a run's next round, a search's next step)."""
+        check."""
         self._native.cancel()
 
     @property
@@ -591,7 +591,7 @@ class Reasoner:
         """Runs to the fixpoint, in full or over what changed since the last
         run, and returns what it did.
 
-        ``cancel`` stops it before its next round (see the module doc); so
+        ``cancel`` stops it at its next check (see the module doc); so
         does Ctrl+C. A cancelled run keeps no partial result: until the
         next run, the reasoner has no closure and no diagnostics.
 

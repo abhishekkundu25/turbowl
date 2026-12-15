@@ -47,6 +47,7 @@ use super::join::join_slices;
 use super::parallel::Workers;
 use super::relation::Relation;
 use super::variable::Variable;
+use crate::Cancel;
 use crate::profile::{self, Clock, Parts, Step};
 use rustc_hash::FxHashMap;
 
@@ -456,27 +457,28 @@ impl Store {
     /// Returns the rounds in which `rules` ran. Called again after more
     /// inserts, it continues semi-naively from the stored state.
     pub(crate) fn run(&mut self, rules: impl FnMut(&mut Round<'_>)) -> usize {
-        self.run_until(|| false, rules).expect("a run nobody stops ends")
+        self.run_until(None, rules).expect("a run nobody stops ends")
     }
 
-    /// [`Store::run`], asking `stop` before each round: `None` when it said
-    /// to stop, and the store is then only fit to be dropped.
+    /// [`Store::run`], checking `cancel` during steps and rounds. On a stop
+    /// it returns `None`, and the store is then only fit to be dropped.
     pub(crate) fn run_until(
         &mut self,
-        mut stop: impl FnMut() -> bool,
+        cancel: Option<&Cancel>,
         mut rules: impl FnMut(&mut Round<'_>),
     ) -> Option<usize> {
         debug_assert!(!self.restarted, "a store that stopped for a restart is not run again");
         self.steps.clear();
         let mut pending = std::mem::take(&mut self.pending);
         let mut rounds = 0;
-        while self.step(&mut pending) {
-            if stop() {
+        while self.step(&mut pending, cancel)? {
+            if cancel.is_some_and(Cancel::check) {
                 return None;
             }
             rounds += 1;
             self.rounds += 1;
-            let parallel = self.workers.engage(self.delta);
+            // Workers may read the flag, but only the caller runs a check function.
+            let parallel = self.workers.engage(self.delta) && !cancel.is_some_and(Cancel::has_check);
             #[cfg(test)]
             {
                 self.engaged += usize::from(parallel);
@@ -485,7 +487,11 @@ impl Store {
                 store: self,
                 pending: &mut pending,
                 parallel,
+                cancel,
             });
+            if cancel.is_some_and(Cancel::check) {
+                return None;
+            }
         }
         // The step took every batch; what is left (the slot table) is
         // given back, so that a stored closure does not keep it.
@@ -497,23 +503,25 @@ impl Store {
     /// Applies a round's output and advances every active table. True when
     /// some table has a non-empty recent part or an id moved, so another
     /// round is needed.
-    fn step(&mut self, pending: &mut Pending) -> bool {
+    fn step(&mut self, pending: &mut Pending, cancel: Option<&Cancel>) -> Option<bool> {
         let start = Clock::now();
         let mut log = Step::default();
-        let changed = self.advance(pending, &mut log);
+        let changed = self.advance(pending, &mut log, cancel);
         log.ns = start.elapsed_ns();
         self.steps.push(log);
         changed
     }
 
     /// The step's work, its counts and times kept in `log`.
-    fn advance(&mut self, pending: &mut Pending, log: &mut Step) -> bool {
+    fn advance(&mut self, pending: &mut Pending, log: &mut Step, cancel: Option<&Cancel>) -> Option<bool> {
+        let check = || (!cancel.is_some_and(Cancel::check)).then_some(());
         // The pairs `fill` queued, distinct and in tables that were empty.
         log.pairs = std::mem::take(&mut self.filled);
         // Object indexes first, so that the rewriting below covers them.
         pending.by_object.sort_unstable();
         pending.by_object.dedup();
         for p in std::mem::take(&mut pending.by_object) {
+            check()?;
             let t = self.table_index(p);
             let table = &mut self.tables[t];
             if table.os.is_none() {
@@ -528,6 +536,7 @@ impl Store {
             }
         }
 
+        check()?;
         self.moved.clear();
         let mut constant = false;
         for (a, b) in std::mem::take(&mut pending.merges) {
@@ -536,10 +545,11 @@ impl Store {
         if constant {
             self.restarted = true;
             pending.clear();
-            return false;
+            return Some(false);
         }
         if !self.moved.is_empty() {
             self.rewrite(pending);
+            check()?;
         }
 
         let parallel = self.workers.engage(pending.len());
@@ -588,9 +598,11 @@ impl Store {
         }
         debug_assert!(work.next().is_none(), "every table with new pairs is active");
         let workers = &self.workers;
-        if parallel {
+        check()?;
+        if parallel && !cancel.is_some_and(Cancel::has_check) {
             // Each table on its own thread, timed on its own.
-            workers.for_each(&mut jobs, |job| job.advance(Some(workers)));
+            workers.for_each(&mut jobs, |job| job.advance(Some(workers), cancel));
+            check()?;
             for job in &jobs {
                 log.sort_ns += job.sort_ns;
                 log.changed_ns += job.changed_ns;
@@ -598,14 +610,19 @@ impl Store {
         } else {
             // On this thread, phase by phase, so that a few clock readings
             // time every table.
+            let workers = parallel.then_some(workers);
             let t0 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.sort(None));
+            jobs.iter_mut().for_each(|job| job.sort(workers));
+            check()?;
             let t1 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.change(None));
+            jobs.iter_mut().for_each(|job| job.change(workers));
+            check()?;
             let t2 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.sort_index(None));
+            jobs.iter_mut().for_each(|job| job.sort_index(workers));
+            check()?;
             let t3 = Clock::now();
-            jobs.iter_mut().for_each(|job| job.change_index(None));
+            jobs.iter_mut().for_each(|job| job.change_index(workers));
+            check()?;
             let t4 = Clock::now();
             log.sort_ns += t0.ns_to(t1) + t2.ns_to(t3);
             log.changed_ns += t1.ns_to(t2) + t3.ns_to(t4);
@@ -633,7 +650,7 @@ impl Store {
         // A merge whose rewritten tuples were all known still changes what
         // the stored ones stand for: a rule that reads the moved ids
         // ([`Round::moved`]) gets a round.
-        changed || !self.moved.is_empty()
+        Some(changed || !self.moved.is_empty())
     }
 
     /// Rewrites the stored tuples after merges: in place for a table whose
@@ -836,14 +853,26 @@ impl Job<'_> {
     /// Queues the round's pairs in the table, sorted, and ends the round for
     /// it ([`Variable::changed`]): the four phases below, timed. With
     /// `workers`, its large sorts, merges and filters run in parallel.
-    fn advance(&mut self, workers: Option<&Workers>) {
+    fn advance(&mut self, workers: Option<&Workers>, cancel: Option<&Cancel>) {
         let t0 = Clock::now();
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return;
+        }
         self.sort(workers);
         let t1 = Clock::now();
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return;
+        }
         self.change(workers);
         let t2 = Clock::now();
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return;
+        }
         self.sort_index(workers);
         let t3 = Clock::now();
+        if cancel.is_some_and(Cancel::is_cancelled) {
+            return;
+        }
         self.change_index(workers);
         let t4 = Clock::now();
         self.sort_ns = t0.ns_to(t1) + t2.ns_to(t3);
@@ -912,9 +941,21 @@ pub(crate) struct Round<'a> {
     pending: &'a mut Pending,
     /// This round's work runs on the store's workers.
     parallel: bool,
+    cancel: Option<&'a Cancel>,
 }
 
 impl<'a> Round<'a> {
+    /// Shared with the joins and the closure. A tripped handle stays tripped
+    /// until the round loop discards the output.
+    pub(crate) fn cancel(&self) -> Option<&'a Cancel> {
+        self.cancel
+    }
+
+    /// True when this round can abandon its remaining work.
+    pub(crate) fn stopped(&self) -> bool {
+        self.cancel.is_some_and(Cancel::check)
+    }
+
     /// The store, read-only for this round.
     pub(crate) fn store(&self) -> &'a Store {
         self.store
@@ -964,22 +1005,33 @@ impl<'a> Round<'a> {
     pub(crate) fn tasks<S: Send>(&mut self, states: &mut [S], f: impl Fn(&mut Round<'_>, &mut S) + Sync + Send) {
         if !self.parallel || states.len() < 2 {
             for state in states {
+                if self.stopped() {
+                    break;
+                }
                 f(self, state);
             }
             return;
         }
         let store = self.store;
+        let cancel = self.cancel;
         let mut jobs: Vec<(&mut S, Pending)> = states.iter_mut().map(|s| (s, Pending::default())).collect();
         store.workers.for_each(&mut jobs, |(state, out)| {
+            if cancel.is_some_and(Cancel::check) {
+                return;
+            }
             f(
                 &mut Round {
                     store,
                     pending: out,
                     parallel: true,
+                    cancel,
                 },
                 state,
             );
         });
+        if self.stopped() {
+            return;
+        }
         for (_, out) in jobs {
             self.pending.absorb(out);
         }
@@ -1004,16 +1056,16 @@ impl<'a> Round<'a> {
         if !ra.is_empty() {
             self.split(ra, |round, chunk, _: &mut ()| {
                 for sb in b.stable() {
-                    join_slices(chunk, sb, &mut |k, x, y| f(round, k, x, y));
+                    join_slices(chunk, sb, round.cancel, &mut |k, x, y| f(round, k, x, y));
                 }
             });
         }
         if !rb.is_empty() {
             self.split(rb, |round, chunk, _: &mut ()| {
                 for sa in a.stable() {
-                    join_slices(sa, chunk, &mut |k, x, y| f(round, k, x, y));
+                    join_slices(sa, chunk, round.cancel, &mut |k, x, y| f(round, k, x, y));
                 }
-                join_slices(ra, chunk, &mut |k, x, y| f(round, k, x, y));
+                join_slices(ra, chunk, round.cancel, &mut |k, x, y| f(round, k, x, y));
             });
         }
     }
@@ -1022,7 +1074,8 @@ impl<'a> Round<'a> {
     /// own, and returns the states in order. In a parallel round, a large
     /// `items` (a recent part) splits into chunks that run as tasks, each
     /// with a round of its own whose output joins this round's in chunk
-    /// order; otherwise `f` runs once, on all of `items`, with this round.
+    /// order. With a cancel handle large inputs split even on one thread,
+    /// so the caller can check the handle between chunks.
     ///
     /// The step sorts each table's pairs, so the order of the emits does
     /// not matter, but what is emitted must not depend on the split: `f`'s
@@ -1066,28 +1119,51 @@ impl<'a> Round<'a> {
         same: impl Fn(&T, &T) -> bool,
         f: impl Fn(&mut Round<'_>, &[T], &mut S) + Sync + Send,
     ) -> Vec<S> {
-        let workers = &self.store.workers;
-        if !self.parallel || workers.chunk(items.len()) >= items.len() {
+        if self.stopped() {
+            return Vec::new();
+        }
+        let one = Workers::one();
+        let workers = if self.parallel { &self.store.workers } else { &one };
+        let mut size = if self.parallel {
+            workers.chunk(items.len())
+        } else {
+            items.len()
+        };
+        if self.cancel.is_some() {
+            size = size.min(crate::cancel::CHECK_EVERY);
+        }
+        if size >= items.len() {
             let mut state = S::default();
             f(self, items, &mut state);
             return vec![state];
         }
         let store = self.store;
-        let outs = workers.chunks_by(items, same, |chunk| {
+        let cancel = self.cancel;
+        let parallel = self.parallel;
+        let outs = workers.chunks_by(items, size, same, |chunk| {
             let mut out = Pending::default();
             let mut state = S::default();
+            if cancel.is_some_and(Cancel::check) {
+                return (out, state);
+            }
             f(
                 &mut Round {
                     store,
                     pending: &mut out,
-                    parallel: true,
+                    parallel,
+                    cancel,
                 },
                 chunk,
                 &mut state,
             );
-            out.compact();
+            if parallel && !cancel.is_some_and(Cancel::check) {
+                out.compact();
+            }
             (out, state)
         });
+        if self.stopped() {
+            return Vec::new();
+        }
         outs.into_iter()
             .map(|(out, state)| {
                 self.pending.absorb(out);

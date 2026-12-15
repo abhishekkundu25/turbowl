@@ -162,11 +162,12 @@ fn cls_int2(round: &mut Round<'_>, ty: u32, lists: &Lists, instances: &Variable<
     }
     sort(&mut unchanged);
     sort(&mut changed);
+    let cancel = round.cancel();
     let mut emit = |_, k, y| round.emit(y, ty, k);
-    join_slices(&unchanged, instances.recent(), &mut emit);
+    join_slices(&unchanged, instances.recent(), cancel, &mut emit);
     if !changed.is_empty() {
         for part in instances.parts() {
-            join_slices(&changed, part, &mut emit);
+            join_slices(&changed, part, cancel, &mut emit);
         }
     }
 }
@@ -182,11 +183,12 @@ fn cls_uni(round: &mut Round<'_>, ty: u32, lists: &Lists, instances: &Variable<P
     }
     sort(&mut unchanged);
     sort(&mut changed);
+    let cancel = round.cancel();
     let mut emit = |_, c, y| round.emit(y, ty, c);
-    join_slices(&unchanged, instances.recent(), &mut emit);
+    join_slices(&unchanged, instances.recent(), cancel, &mut emit);
     if !changed.is_empty() {
         for part in instances.parts() {
-            join_slices(&changed, part, &mut emit);
+            join_slices(&changed, part, cancel, &mut emit);
         }
     }
 }

@@ -1,5 +1,16 @@
 # Changelog
 
+## Unreleased
+
+### Changed
+
+- **Cancellation can stop a run inside a round.** A run checks its
+  handle during transitive closure and joins, between chunks of work
+  and step phases, and while expanding diagnostics. A deadline given
+  through `Cancel::with_check` uses the same checks. As before, a
+  cancelled run keeps the base and the next run starts from it
+  ([#5](https://github.com/abhishekkundu25/turbowl/issues/5)).
+
 ## 0.2.4 — 2026-12-06
 
 ### Changed

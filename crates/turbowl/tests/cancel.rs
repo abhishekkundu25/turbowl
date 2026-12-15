@@ -76,7 +76,7 @@ fn cancel_at_every_check(switches: Switches, base: &[&str], prepare: impl Fn() -
     let full = (full.reason(), sorted(&full));
     let mut r = prepare();
     let uncancelled = (r.reason(), state(&r));
-    for k in checks() {
+    for k in 0.. {
         let mut r = prepare();
         match r.reason_cancellable(&profile::cancel_after(k)) {
             Err(Error::Cancelled) => {
@@ -252,6 +252,78 @@ fn a_repaired_run_cancelled_at_any_check_keeps_nothing() {
     }
 }
 
+/// One round closes almost the entire chain. Give it time to start, then
+/// check the delay from the trip itself, including disposal of the output.
+#[test]
+fn a_cancel_during_transitive_closure_stops_within_50_ms() {
+    let mut text = String::from("ex:p a owl:TransitiveProperty .\n");
+    for i in 0..8_000 {
+        text.push_str(&format!("ex:n{i} ex:p ex:n{} .\n", i + 1));
+    }
+    let mut r = Reasoner::new();
+    load(&mut r, &text);
+    let after = Duration::from_millis(25);
+    let cancel = Cancel::new();
+    let late = std::thread::scope(|s| {
+        let tripped = s.spawn(|| {
+            std::thread::sleep(after);
+            let now = Instant::now();
+            cancel.cancel();
+            now
+        });
+        let result = r.reason_cancellable(&cancel);
+        let returned = Instant::now();
+        assert!(matches!(result, Err(Error::Cancelled)), "{result:?}");
+        returned.duration_since(tripped.join().unwrap())
+    });
+    eprintln!("transitive chain, cancel: {late:?}");
+    assert!(late <= Duration::from_millis(50), "returned {late:?} after the cancel");
+    assert_eq!(r.triples().count(), 0);
+
+    let deadline = Instant::now() + after;
+    let cancel = Cancel::with_check(move || Instant::now() >= deadline);
+    assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+    let late = deadline.elapsed();
+    eprintln!("transitive chain, deadline: {late:?}");
+    assert!(
+        late <= Duration::from_millis(50),
+        "returned {late:?} after the deadline"
+    );
+    assert_eq!(r.triples().count(), 0);
+}
+
+/// A subclass chain closes by joins. Stop during the run, then compare
+/// every triple of the next run with a fresh run.
+#[test]
+fn a_cancel_during_subclass_joins_leaves_the_next_run_exact() {
+    let mut text = String::new();
+    for i in 0..700 {
+        text.push_str(&format!("ex:C{i} rdfs:subClassOf ex:C{} .\n", i + 1));
+    }
+    for i in 0..100 {
+        text.push_str(&format!("ex:x{i} a ex:C0 .\n"));
+    }
+    let mut r = Reasoner::new();
+    load(&mut r, &text);
+    let mut fresh = Reasoner::new();
+    load(&mut fresh, &text);
+    let start = Instant::now();
+    let expected = fresh.reason();
+    let whole = start.elapsed();
+    let start = Instant::now();
+    let deadline = start + whole / 10;
+    let cancel = Cancel::with_check(move || Instant::now() >= deadline);
+    assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+    let elapsed = start.elapsed();
+    eprintln!("subclass chain, stopped in {elapsed:?} of {whole:?}");
+    assert!(elapsed < whole / 2, "stopped in {elapsed:?} of {whole:?}");
+    assert_eq!(r.triples().count(), 0);
+    assert!(r.diagnostics().is_empty());
+    assert_eq!(r.reason(), expected);
+    assert!(r.triples().eq(fresh.triples()));
+    assert_eq!(r.diagnostics(), fresh.diagnostics());
+}
+
 /// A run cancelled from another thread stops within its longest round and
 /// step, plus 10 ms for the thread to be scheduled.
 #[test]
@@ -269,7 +341,7 @@ fn a_cancel_from_another_thread_stops_the_run_within_a_round() {
     let start = Instant::now();
     r.reason();
     let whole = start.elapsed();
-    // Between two checks: a round, then the step that applies its output.
+    // The former upper bound: a round, then the step that applies its output.
     let profile = r.profile();
     let most = |ns: &mut dyn Iterator<Item = u64>| ns.max().unwrap_or(0);
     let longest = Duration::from_nanos(

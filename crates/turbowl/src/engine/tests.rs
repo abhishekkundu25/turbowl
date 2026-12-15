@@ -165,7 +165,7 @@ fn store_transitive(round: &mut Round<'_>, p: u32) {
     let (Some(so), Some(os)) = (round.by_subject(p), round.by_object(p)) else {
         return;
     };
-    join(os, so, |_y, x, z| round.emit(x, p, z));
+    join(os, so, None, |_y, x, z| round.emit(x, p, z));
 }
 
 #[test]
@@ -257,9 +257,9 @@ fn three_relation_join_matches_naive() {
             if !changed && round > batches {
                 break;
             }
-            join(&r_by_b, &s_by_b, |_b, a, c| buffer.push((c, a)));
+            join(&r_by_b, &s_by_b, None, |_b, a, c| buffer.push((c, a)));
             rs_by_c.insert(Relation::from_vec(std::mem::take(&mut buffer)));
-            join(&rs_by_c, &t_by_c, |_c, a, d| buffer.push((a, d)));
+            join(&rs_by_c, &t_by_c, None, |_c, a, d| buffer.push((a, d)));
             out.insert(Relation::from_vec(std::mem::take(&mut buffer)));
         }
         let mut expected = BTreeSet::new();
@@ -387,7 +387,7 @@ fn store_linear_closure(round: &mut Round<'_>, path: u32, edge: u32) {
     let (Some(path_os), Some(edge_so)) = (round.by_object(path), round.by_subject(edge)) else {
         return;
     };
-    join(path_os, edge_so, |_y, x, z| round.emit(x, path, z));
+    join(path_os, edge_so, None, |_y, x, z| round.emit(x, path, z));
 }
 
 /// The ticket's benchmark: transitive closure over 100,000 chain edges,
@@ -1121,4 +1121,40 @@ fn a_removal_gives_back_its_room() {
         "{stable} + {recent} bytes for {} pairs",
         var.len()
     );
+}
+
+#[test]
+fn a_cancel_inside_one_join_key_stops_the_product() {
+    let cancel = crate::Cancel::new();
+    let pairs: Vec<_> = (0..1000).map(|x| (0, x)).collect();
+    let mut emitted = 0;
+    join_slices(&pairs, &pairs, Some(&cancel), &mut |_, _, _| {
+        emitted += 1;
+        if emitted == 1 {
+            cancel.cancel();
+        }
+    });
+    assert!((1..pairs.len() * pairs.len()).contains(&emitted));
+}
+
+#[test]
+fn a_cancel_inside_a_split_skips_the_remaining_chunks() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for workers in [Workers::one(), Workers::exactly(2)] {
+        let mut store = Store::new();
+        store.set_workers(workers);
+        let cancel = crate::Cancel::new();
+        let seen = AtomicUsize::new(0);
+        let n = 8 * PARALLEL_FROM;
+        store.extend((0..n as u32).map(|i| (i, 1, 0)));
+        let result = store.run_until(Some(&cancel), |round| {
+            let pairs = round.by_subject(1).unwrap().recent();
+            round.split(pairs, |_, chunk, _: &mut ()| {
+                seen.fetch_add(chunk.len(), Ordering::Relaxed);
+                cancel.cancel();
+            });
+        });
+        assert!(result.is_none());
+        assert!((1..n).contains(&seen.into_inner()));
+    }
 }

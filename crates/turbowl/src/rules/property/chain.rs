@@ -168,6 +168,9 @@ impl<'a> Chains<'a> {
         }
         let (properties, chains) = (std::mem::take(&mut self.properties), std::mem::take(&mut self.chains));
         for (range, new) in &chains {
+            if round.stopped() {
+                return;
+            }
             self.chain(round, p, &properties[range.clone()], *new);
         }
         (self.properties, self.chains) = (properties, chains);
@@ -312,7 +315,7 @@ impl<'a> Chains<'a> {
                 if self.a.is_empty() {
                     break;
                 }
-                extend(&self.a, table.stable().iter().map(|b| &b[..]), &mut self.b);
+                extend(round, &self.a, table.stable().iter().map(|b| &b[..]), &mut self.b);
                 std::mem::swap(&mut self.a, &mut self.b);
             }
             if i == 0 {
@@ -332,7 +335,7 @@ impl<'a> Chains<'a> {
                     break;
                 }
                 let table = table.expect("checked above");
-                extend(&self.a, table.parts(), &mut self.b);
+                extend(round, &self.a, table.parts(), &mut self.b);
                 std::mem::swap(&mut self.a, &mut self.b);
             }
             for &(u, w) in &self.a {
@@ -352,7 +355,7 @@ impl<'a> Chains<'a> {
             if self.a.is_empty() {
                 return;
             }
-            extend(&self.a, table.parts(), &mut self.b);
+            extend(round, &self.a, table.parts(), &mut self.b);
             std::mem::swap(&mut self.a, &mut self.b);
         }
         for &(w, u) in &self.a {
@@ -412,7 +415,12 @@ impl<'a> Chains<'a> {
                             self.a.extend(part.iter().map(|&(u, x)| (x, u)));
                         }
                         self.a.sort_unstable();
-                        join_slices(&self.a, &joined[next], &mut |_, u, w| found.push((u, w)));
+                        join_slices(&self.a, &joined[next], round.cancel(), &mut |_, u, w| {
+                            found.push((u, w))
+                        });
+                        if round.stopped() {
+                            return;
+                        }
                     }
                 }
                 found.sort_unstable();
@@ -432,10 +440,16 @@ impl<'a> Chains<'a> {
 /// Joins the sorted, duplicate-free frontier `from` (`(key, carried)`)
 /// with each sorted part of a relation (`(key, next)`) into `into`, as
 /// sorted, duplicate-free `(next, carried)` pairs.
-fn extend<'p>(from: &[Pair], parts: impl IntoIterator<Item = &'p [Pair]>, into: &mut Vec<Pair>) {
+fn extend<'p>(round: &Round<'_>, from: &[Pair], parts: impl IntoIterator<Item = &'p [Pair]>, into: &mut Vec<Pair>) {
     into.clear();
     for part in parts {
-        join_slices(from, part, &mut |_, carried, next| into.push((next, carried)));
+        join_slices(from, part, round.cancel(), &mut |_, carried, next| {
+            into.push((next, carried))
+        });
+    }
+    if round.stopped() {
+        into.clear();
+        return;
     }
     into.sort_unstable();
     into.dedup();

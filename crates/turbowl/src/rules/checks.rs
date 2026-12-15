@@ -1404,7 +1404,7 @@ mod tests {
             return;
         };
         let mut derived = Vec::new();
-        join(next, types, |_, x, c| derived.push((x, c)));
+        join(next, types, round.cancel(), |_, x, c| derived.push((x, c)));
         for (x, c) in derived {
             round.emit(x, vocab::RDF_TYPE.0, c);
         }

@@ -296,7 +296,7 @@ impl Workers {
 
     /// `f` of each chunk of `items` ([`Workers::chunk`]), in order.
     pub(crate) fn chunks<T: Sync, R: Send>(&self, items: &[T], f: impl Fn(&[T]) -> R + Sync + Send) -> Vec<R> {
-        self.chunks_by(items, |_, _| false, f)
+        self.chunks_by(items, self.chunk(items.len()), |_, _| false, f)
     }
 
     /// [`Workers::chunks`], with no cut between two neighbours that `same`
@@ -304,10 +304,10 @@ impl Workers {
     pub(crate) fn chunks_by<T: Sync, R: Send>(
         &self,
         items: &[T],
+        size: usize,
         same: impl Fn(&T, &T) -> bool,
         f: impl Fn(&[T]) -> R + Sync + Send,
     ) -> Vec<R> {
-        let size = self.chunk(items.len());
         let mut cuts = vec![0];
         let mut at = size;
         while at < items.len() {

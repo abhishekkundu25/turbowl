@@ -75,6 +75,7 @@
 //! or added, or the same classes around other representatives), or
 //! tracking was off. The embedder then reads the closure again.
 
+use crate::cancel::CHECK_EVERY;
 use crate::engine::{Canon, Pair, Store, Variable, Workers};
 use crate::term::{Dictionary, Kind, TermId};
 use crate::{Cancel, Reasoner};
@@ -155,10 +156,6 @@ impl<'a> Changes<'a> {
 /// run is cancelled, and what was recorded is dropped.
 #[derive(Debug)]
 pub(crate) struct Stopped;
-
-/// The stored tuples (or the expanded triples) a recording handles between
-/// two checks of the handle.
-const CHECK_EVERY: usize = 1 << 16;
 
 /// The checks of a recording: `stop` checks the handle (it runs the
 /// handle's function, so only on the thread that reasons), `tripped` only

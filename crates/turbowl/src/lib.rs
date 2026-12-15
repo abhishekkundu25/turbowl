@@ -166,7 +166,7 @@
 //! A [`Cancel`] stops a run or a proof search from any thread, or, made
 //! with [`Cancel::with_check`], when a function the caller gives says so
 //! (a deadline, where there is no second thread to trip it, as in a
-//! browser): [`Reasoner::reason_cancellable`] checks it before each round, and
+//! browser): [`Reasoner::reason_cancellable`] checks it inside rounds, and
 //! [`Explainer::explain_cancellable`] and
 //! [`Explainer::explain_diagnostic_cancellable`] between the search's
 //! steps and while the proof is built; a tripped handle gives [`Error::Cancelled`]. [`Reasoner::reason`]
@@ -174,7 +174,7 @@
 //! partial result: the reasoner is as loaded and not yet reasoned (no
 //! closure, no diagnostics, [`Error::NotReasoned`] from the explainer), and
 //! the next run is a full one. A cancelled search keeps the explainer's
-//! indexes. A round, an index build and a ranking of the whole search graph
+//! indexes. An individual sort, index build and ranking of the whole search graph
 //! are not interrupted.
 //!
 //! ```

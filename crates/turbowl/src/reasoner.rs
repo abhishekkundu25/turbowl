@@ -127,6 +127,7 @@
 use crate::Error;
 use crate::changes::{self, Changes, Recorded};
 mod removals;
+use crate::cancel::{CHECK_EVERY, FINDINGS_PER_CHECK};
 use crate::engine::{Canon, Round, Store, Workers};
 use crate::explain::{ExplainCache, Explainer, Proof};
 use crate::profile::{self, Clock, Memory, Parts, Profile, Step};
@@ -560,11 +561,10 @@ impl Reasoner {
         self.reason_until(None).expect("a run nobody cancels ends")
     }
 
-    /// [`Reasoner::reason`], stopped by `cancel`: it is checked before each
-    /// round, so a cancel takes effect when the current round ends. A
-    /// tracked run ([`Reasoner::track_changes`]) also checks it while it
-    /// records its changes and before it publishes them, so a cancel then
-    /// cancels the run too.
+    /// [`Reasoner::reason`], stopped by `cancel`. A run checks the handle
+    /// during transitive closure and joins, between chunks and step phases,
+    /// and while it expands diagnostics and records changes. A sort or
+    /// index build already in progress can finish before the next check.
     ///
     /// A cancelled run keeps no partial result: the reasoner is as loaded
     /// and not yet reasoned. The base is kept, the closure and the
@@ -801,7 +801,7 @@ impl Reasoner {
     /// A reasoner in the state a snapshot held, on the default threads.
     fn restored(r: Restored) -> Self {
         let mut out = Self::build(FAMILIES, r.switches);
-        out.diagnostics = diagnostics(&r.findings, r.closure.canon(), &r.terms);
+        out.diagnostics = diagnostics(&r.findings, r.closure.canon(), &r.terms, None).expect("no cancel on restore");
         out.terms = r.terms;
         out.base = Base::restored(r.base);
         out.closure = r.closure;
@@ -1055,7 +1055,6 @@ impl Reasoner {
         self.changes = None;
         let old = (self.track && full).then(|| std::mem::take(&mut self.closure));
         let mut new = (self.track && !full).then(Vec::new);
-        let tracked = self.track;
         let mut restarted = false;
         let mut found = Vec::new();
         let mut rounds = 0;
@@ -1099,12 +1098,17 @@ impl Reasoner {
         if full || merged || !found.is_empty() {
             self.findings.append(&mut found);
             let canon = self.closure.canon();
-            for f in &mut self.findings {
-                equality::canonical(canon, f);
+            for chunk in self.findings.chunks_mut(FINDINGS_PER_CHECK) {
+                if cancel.is_some_and(Cancel::check) {
+                    return None;
+                }
+                for f in chunk {
+                    equality::canonical(canon, f);
+                }
             }
             self.findings.sort_unstable();
             self.findings.dedup();
-            self.diagnostics = diagnostics(&self.findings, canon, &self.terms);
+            self.diagnostics = diagnostics(&self.findings, canon, &self.terms, cancel)?;
         }
         let (before, after) = (&same_as_itself_before, &self.same_as_itself);
         let recorded = match (old, new) {
@@ -1117,12 +1121,11 @@ impl Reasoner {
             },
             _ => Ok(None),
         };
-        // A tracked run checks once more before it publishes its changes: a
-        // cancel that came while they were recorded cancels the run.
+        // Check before publishing, including after the last diagnostics or changes.
         let Ok(recorded) = recorded else {
             return None;
         };
-        if tracked && cancel.is_some_and(Cancel::check) {
+        if cancel.is_some_and(Cancel::check) {
             return None;
         }
         // Changes recorded across a relabelling would name inserted blank
@@ -1200,8 +1203,7 @@ impl Reasoner {
                 ns: 0,
             })
             .collect();
-        let stop = || cancel.is_some_and(Cancel::check);
-        let rounds = closure.run_until(stop, |round| {
+        let rounds = closure.run_until(cancel, |round| {
             let start = Clock::now();
             let (tuples, triples) = delta(round, terms, &weights);
             if new.is_some() && round.store().canon().merges() != merges {
@@ -1209,7 +1211,12 @@ impl Reasoner {
             }
             if let Some(new) = new.as_mut() {
                 for (p, table) in round.store().tables() {
-                    new.extend(table.by_subject().recent().iter().map(|&(s, o)| [s, p, o]));
+                    for chunk in table.by_subject().recent().chunks(CHECK_EVERY) {
+                        if round.stopped() {
+                            return;
+                        }
+                        new.extend(chunk.iter().map(|&(s, o)| [s, p, o]));
+                    }
                 }
             }
             counters.delta.push(tuples);
@@ -1282,14 +1289,34 @@ pub(crate) fn new_dictionary() -> Dictionary {
 
 /// The public form of `findings` (in representatives): each expanded to
 /// every member of its terms' classes, sorted, deduplicated.
-fn diagnostics(findings: &[Finding], canon: &Canon, terms: &Dictionary) -> Vec<Diagnostic> {
+fn diagnostics(
+    findings: &[Finding],
+    canon: &Canon,
+    terms: &Dictionary,
+    cancel: Option<&Cancel>,
+) -> Option<Vec<Diagnostic>> {
     let mut expanded = Vec::with_capacity(findings.len());
-    for f in findings {
-        equality::expand_finding(canon, f, &mut expanded);
+    for chunk in findings.chunks(FINDINGS_PER_CHECK) {
+        if cancel.is_some_and(Cancel::check) {
+            return None;
+        }
+        for f in chunk {
+            equality::expand_finding(canon, f, &mut expanded, cancel)?;
+        }
+    }
+    if cancel.is_some_and(Cancel::check) {
+        return None;
     }
     expanded.sort_unstable();
     expanded.dedup();
-    expanded.iter().map(|f| Diagnostic::from_finding(f, terms)).collect()
+    let mut out = Vec::with_capacity(expanded.len());
+    for chunk in expanded.chunks(FINDINGS_PER_CHECK) {
+        if cancel.is_some_and(Cancel::check) {
+            return None;
+        }
+        out.extend(chunk.iter().map(|f| Diagnostic::from_finding(f, terms)));
+    }
+    Some(out)
 }
 
 /// The key of a fixed document (an empty Turtle one): a snapshot saves it

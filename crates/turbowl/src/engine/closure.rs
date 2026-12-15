@@ -26,13 +26,14 @@
 
 use super::store::Pair;
 use super::variable::View;
+use crate::Cancel;
 
 const NONE: u32 = u32::MAX;
 
 /// Calls `f(x, z)` once for each pair of the transitive closure of `pairs`
 /// that `pairs` does not hold.
-pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, mut f: impl FnMut(u32, u32)) {
-    if pairs.is_empty() {
+pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, cancel: Option<&Cancel>, mut f: impl FnMut(u32, u32)) {
+    if pairs.is_empty() || cancel.is_some_and(Cancel::check) {
         return;
     }
     // Dense node numbers, in the order of the term ids.
@@ -80,6 +81,9 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, mut f: impl FnMut(u32, 
     let mut next: Vec<u32> = Vec::new();
     let mut targets: Vec<u32> = Vec::new();
     for c in 0..count as u32 {
+        if cancel.is_some_and(Cancel::check) {
+            return;
+        }
         let start = reach.len();
         let mut cyclic = false;
         next.clear();
@@ -119,7 +123,11 @@ pub(crate) fn transitive_closure(pairs: &View<'_, Pair>, mut f: impl FnMut(u32, 
             targets.extend_from_slice(members_of(c));
         }
         targets.sort_unstable();
+        // A cycle can put the entire graph in one component.
         for &x in members_of(c) {
+            if cyclic && cancel.is_some_and(Cancel::check) {
+                return;
+            }
             let mut known = out(x);
             for &z in &targets {
                 while known.first().is_some_and(|&k| k < z) {
@@ -216,7 +224,7 @@ mod tests {
             v.changed();
         }
         let mut out = Vec::new();
-        transitive_closure(&v.all(), |x, z| out.push((x, z)));
+        transitive_closure(&v.all(), None, |x, z| out.push((x, z)));
         out
     }
 

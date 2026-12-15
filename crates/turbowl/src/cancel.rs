@@ -4,6 +4,14 @@ use std::fmt;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+/// Check after at most this many pairs of a single join key, or items of
+/// a split (rounded up to a whole key for a split by runs). The same
+/// interval bounds the work of recording a run's changes.
+pub(crate) const CHECK_EVERY: usize = 1 << 16;
+
+/// Findings each allocate a term vector, so process them in smaller batches.
+pub(crate) const FINDINGS_PER_CHECK: usize = 4096;
+
 /// A handle that stops a run ([`Reasoner::reason_cancellable`]) or a proof
 /// search ([`Explainer::explain_cancellable`]). Clones share one handle.
 /// Once tripped it stays tripped: use one per request.
@@ -12,10 +20,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// [`Cancel::with_check`] also trips itself when its function says so,
 /// which needs no second thread: a deadline in a browser, for one.
 ///
-/// A run checks it before each round (and a tracked run while it records
-/// its changes, [`Reasoner::track_changes`]), and a search between its
-/// steps and while it builds the proof, so a cancel takes effect when the
-/// current round or step ends.
+/// A run checks it inside rounds, while expanding diagnostics and while
+/// recording changes ([`Reasoner::track_changes`]). A search checks it
+/// between steps and while it builds the proof.
 ///
 /// [`Reasoner::reason_cancellable`]: crate::Reasoner::reason_cancellable
 /// [`Reasoner::track_changes`]: crate::Reasoner::track_changes
@@ -26,30 +33,17 @@ pub struct Cancel(Arc<Inner>);
 /// The function a handle calls at each check ([`Cancel::with_check`]).
 type Check = Box<dyn Fn() -> bool + Send + Sync>;
 
+#[derive(Default)]
 struct Inner {
     tripped: AtomicBool,
-    /// The checks left before the handle trips itself
-    /// ([`crate::profile::cancel_after`]); `usize::MAX` when it never does.
-    left: AtomicUsize,
     /// Called at each check until the handle trips; true trips it.
     check: Option<Check>,
-}
-
-impl Default for Inner {
-    fn default() -> Self {
-        Self {
-            tripped: AtomicBool::new(false),
-            left: AtomicUsize::new(usize::MAX),
-            check: None,
-        }
-    }
 }
 
 impl fmt::Debug for Inner {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Inner")
             .field("tripped", &self.tripped)
-            .field("left", &self.left)
             .field("check", &self.check.as_ref().map(|_| "Fn"))
             .finish()
     }
@@ -73,8 +67,9 @@ impl Cancel {
     /// # assert!(!cancel.is_cancelled());
     /// ```
     ///
-    /// The function runs on the thread that reasons or searches, at each
-    /// check (about once per round or step), so it should be cheap.
+    /// Keep the function cheap. It runs on the calling thread, as often as
+    /// once per join key. With a function, rule families run on that thread
+    /// so they can check it. Large sorts and merges can still use workers.
     pub fn with_check(check: impl Fn() -> bool + Send + Sync + 'static) -> Self {
         Self(Arc::new(Inner {
             check: Some(Box::new(check)),
@@ -95,9 +90,16 @@ impl Cancel {
 
     /// A handle that trips itself at its `checks`-th check (0: the first).
     pub(crate) fn after(checks: usize) -> Self {
-        let cancel = Self::new();
-        cancel.0.left.store(checks, Ordering::Relaxed);
-        cancel
+        let left = AtomicUsize::new(checks);
+        Self::with_check(move || {
+            left.try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+                .is_err()
+        })
+    }
+
+    /// A caller's function must run on the thread that reasons.
+    pub(crate) fn has_check(&self) -> bool {
+        self.0.check.is_some()
     }
 
     /// The check a run or a search makes: true when it must stop.
@@ -106,17 +108,6 @@ impl Cancel {
             return true;
         }
         if self.0.check.as_ref().is_some_and(|check| check()) {
-            self.cancel();
-            return true;
-        }
-        if self.0.left.load(Ordering::Relaxed) == usize::MAX {
-            return false;
-        }
-        let counted = self
-            .0
-            .left
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| left.checked_sub(1));
-        if counted.is_err() {
             self.cancel();
             return true;
         }

@@ -260,7 +260,7 @@ impl Run {
         for f in &self.findings {
             let mut f = f.clone();
             equality::canonical(canon, &mut f);
-            equality::expand_finding(canon, &f, &mut expanded);
+            equality::expand_finding(canon, &f, &mut expanded, None).unwrap();
         }
         expanded
             .iter()

@@ -219,6 +219,9 @@ fn each_typed<'a>(round: &mut Round<'a>, class: u32, mut f: impl FnMut(&mut Roun
     for (part, recent) in tagged(types) {
         let start = part.partition_point(|t| t.0 < class);
         for &(_, p) in part[start..].iter().take_while(|t| t.0 == class) {
+            if round.stopped() {
+                return;
+            }
             f(round, p, recent);
         }
     }
@@ -232,18 +235,22 @@ fn characteristics(round: &mut Round<'_>) {
     each_typed(round, vocab::OWL_FUNCTIONAL_PROPERTY.0, |round, p, recent| {
         let Some(so) = round.by_subject(p) else { return };
         if recent {
-            join_views(&so.all(), &so.all(), |_, y1, y2| round.emit(y1, same_as, y2));
+            join_views(&so.all(), &so.all(), round.cancel(), |_, y1, y2| {
+                round.emit(y1, same_as, y2)
+            });
         } else {
-            join(so, so, |_, y1, y2| round.emit(y1, same_as, y2));
+            join(so, so, round.cancel(), |_, y1, y2| round.emit(y1, same_as, y2));
         }
     });
     // prp-ifp: x1 p y, x2 p y => x1 owl:sameAs x2.
     each_typed(round, vocab::OWL_INVERSE_FUNCTIONAL_PROPERTY.0, |round, p, recent| {
         let Some(os) = round.by_object(p) else { return };
         if recent {
-            join_views(&os.all(), &os.all(), |_, x1, x2| round.emit(x1, same_as, x2));
+            join_views(&os.all(), &os.all(), round.cancel(), |_, x1, x2| {
+                round.emit(x1, same_as, x2)
+            });
         } else {
-            join(os, os, |_, x1, x2| round.emit(x1, same_as, x2));
+            join(os, os, round.cancel(), |_, x1, x2| round.emit(x1, same_as, x2));
         }
     });
     // prp-symp: x p y => y p x.
@@ -261,16 +268,16 @@ fn characteristics(round: &mut Round<'_>) {
             return;
         };
         let derivations = if recent {
-            join_views_count(&os.all(), &so.all())
+            join_views_count(&os.all(), &so.all(), round.cancel())
         } else {
-            join_count(os, so)
+            join_count(os, so, round.cancel())
         };
         if derivations > so.len() {
-            transitive_closure(&so.all(), |x, z| round.emit(x, p, z));
+            transitive_closure(&so.all(), round.cancel(), |x, z| round.emit(x, p, z));
         } else if recent {
-            join_views(&os.all(), &so.all(), |_, x, z| round.emit(x, p, z));
+            join_views(&os.all(), &so.all(), round.cancel(), |_, x, z| round.emit(x, p, z));
         } else {
-            join(os, so, |_, x, z| round.emit(x, p, z));
+            join(os, so, round.cancel(), |_, x, z| round.emit(x, p, z));
         }
     });
 }

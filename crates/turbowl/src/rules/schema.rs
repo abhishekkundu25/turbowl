@@ -101,7 +101,9 @@ fn scm_spo(round: &mut Round<'_>, v: Vocab) {
     let Some(spo_by_object) = round.by_object(v.sub_property_of) else {
         return;
     };
-    join(spo_by_object, spo, |_, p1, p3| round.emit(p1, v.sub_property_of, p3));
+    join(spo_by_object, spo, round.cancel(), |_, p1, p3| {
+        round.emit(p1, v.sub_property_of, p3)
+    });
 }
 
 /// scm-eqp1: `p1 owl:equivalentProperty p2` → `p1 rdfs:subPropertyOf p2`
@@ -127,10 +129,12 @@ fn scm_dom_rng(round: &mut Round<'_>, v: Vocab, axiom: u32) {
         return;
     };
     if let (Some(by_class), Some(sco)) = (round.by_object(axiom), round.by_subject(v.sub_class_of)) {
-        join(by_class, sco, |_, p, c2| round.emit(p, axiom, c2));
+        join(by_class, sco, round.cancel(), |_, p, c2| round.emit(p, axiom, c2));
     }
     if let Some(spo_by_object) = round.by_object(v.sub_property_of) {
-        join(axioms, spo_by_object, |_, c, p1| round.emit(p1, axiom, c));
+        join(axioms, spo_by_object, round.cancel(), |_, c, p1| {
+            round.emit(p1, axiom, c)
+        });
     }
 }
 
@@ -166,7 +170,7 @@ fn restrictions(round: &mut Round<'_>, v: Vocab) {
             continue;
         };
         let mut changed = false;
-        join(fillers, on_property, |_, _, _| changed = true);
+        join(fillers, on_property, round.cancel(), |_, _, _| changed = true);
         if !changed && !(by_filler && recent(sco)) && !recent(spo) {
             continue;
         }
@@ -174,16 +178,18 @@ fn restrictions(round: &mut Round<'_>, v: Vocab) {
         let mut all = Vec::new();
         for part in fillers.parts() {
             for on in on_property.parts() {
-                join_slices(part, on, &mut |x, y, p| all.push((x, y, p)));
+                join_slices(part, on, round.cancel(), &mut |x, y, p| all.push((x, y, p)));
             }
         }
         if by_filler && let Some(sco) = sco {
             let keyed = Restrictions::new(all.iter().map(|&(x, y, p)| (y, p, x)).collect());
-            keyed.pairs(sco, changed, |x1, x2| round.emit(x1, v.sub_class_of, x2));
+            keyed.pairs(sco, changed, round.cancel(), |x1, x2| {
+                round.emit(x1, v.sub_class_of, x2)
+            });
         }
         if let Some(spo) = spo {
             let keyed = Restrictions::new(all.iter().map(|&(x, y, p)| (p, y, x)).collect());
-            keyed.pairs(spo, changed, |x1, x2| {
+            keyed.pairs(spo, changed, round.cancel(), |x1, x2| {
                 let (sub, sup) = if reversed { (x2, x1) } else { (x1, x2) };
                 round.emit(sub, v.sub_class_of, sup);
             });
@@ -224,8 +230,15 @@ impl Restrictions {
     /// `f(x1, x2)` for each restriction `x1` keyed `k1` and `x2` keyed `k2`
     /// with the same matched field, for each `(k1, k2)` of `relation` (by
     /// subject): all of it when `changed`, its recent part otherwise.
-    fn pairs(&self, relation: &Variable<Pair>, changed: bool, mut f: impl FnMut(u32, u32)) {
-        let mut both = |k1: u32, k2: u32| join_slices(self.group(k1), self.group(k2), &mut |_, x1, x2| f(x1, x2));
+    fn pairs(
+        &self,
+        relation: &Variable<Pair>,
+        changed: bool,
+        cancel: Option<&crate::Cancel>,
+        mut f: impl FnMut(u32, u32),
+    ) {
+        let mut both =
+            |k1: u32, k2: u32| join_slices(self.group(k1), self.group(k2), cancel, &mut |_, x1, x2| f(x1, x2));
         if changed {
             let all = relation.all();
             for run in self.keys.chunk_by(|a, b| a == b) {

@@ -21,17 +21,17 @@ pub(super) fn rules(round: &mut Round<'_>, ty: u32, instances: Option<&Variable<
     };
     let types = round.by_subject(ty).map(Variable::all);
     if let Some(svf) = round.by_subject(round.constant(vocab::OWL_SOME_VALUES_FROM.0)) {
-        let restrictions = restrictions(svf, on_property);
+        let restrictions = restrictions(round, svf, on_property);
         cls_svf1(round, ty, &restrictions, instances, types.as_ref());
         let thing = round.constant(vocab::OWL_THING.0);
         cls_svf2(round, ty, thing, &restrictions);
     }
     if let Some(avf) = round.by_subject(round.constant(vocab::OWL_ALL_VALUES_FROM.0)) {
-        let restrictions = restrictions(avf, on_property);
+        let restrictions = restrictions(round, avf, on_property);
         cls_avf(round, ty, &restrictions, instances, types.as_ref());
     }
     if let Some(hv) = round.by_subject(round.constant(vocab::OWL_HAS_VALUE.0)) {
-        let restrictions = restrictions(hv, on_property);
+        let restrictions = restrictions(round, hv, on_property);
         cls_hv1(round, &restrictions, instances);
         cls_hv2(round, ty, &restrictions);
     }
@@ -49,12 +49,17 @@ struct Restriction {
 
 /// The restrictions of `fillers` (`(x, y)` pairs) and `owl:onProperty`,
 /// sorted by property.
-fn restrictions(fillers: &Variable<Pair>, on_property: &Variable<Pair>) -> Vec<Restriction> {
+fn restrictions(round: &Round<'_>, fillers: &Variable<Pair>, on_property: &Variable<Pair>) -> Vec<Restriction> {
     let mut all = Vec::new();
-    join_views(&fillers.stable_view(), &on_property.stable_view(), |x, y, p| {
-        all.push(Restriction { p, new: false, y, x });
-    });
-    join(fillers, on_property, |x, y, p| {
+    join_views(
+        &fillers.stable_view(),
+        &on_property.stable_view(),
+        round.cancel(),
+        |x, y, p| {
+            all.push(Restriction { p, new: false, y, x });
+        },
+    );
+    join(fillers, on_property, round.cancel(), |x, y, p| {
         all.push(Restriction { p, new: true, y, x })
     });
     all.sort_unstable();

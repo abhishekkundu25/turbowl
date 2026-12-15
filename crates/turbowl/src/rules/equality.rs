@@ -38,6 +38,8 @@
 //! reports the literal members it checked, and they stay as reported.
 
 use super::{Context, Finding};
+use crate::Cancel;
+use crate::cancel::FINDINGS_PER_CHECK;
 use crate::engine::{Canon, Round};
 use crate::term::{Dictionary, Kind, TermId, vocab};
 use rustc_hash::FxHashMap;
@@ -94,10 +96,15 @@ pub(crate) fn canonical(canon: &Canon, finding: &mut Finding) {
 
 /// Pushes every finding `finding` (in representatives) stands for: one for
 /// each choice of a member of each term's class.
-pub(crate) fn expand_finding(canon: &Canon, finding: &Finding, out: &mut Vec<Finding>) {
+pub(crate) fn expand_finding(
+    canon: &Canon,
+    finding: &Finding,
+    out: &mut Vec<Finding>,
+    cancel: Option<&Cancel>,
+) -> Option<()> {
     if finding.code == "dt-not-type" || finding.terms.iter().all(|&t| canon.members(t).len() == 1) {
         out.push(finding.clone());
-        return;
+        return Some(());
     }
     let start = out.len();
     out.push(Finding {
@@ -108,12 +115,17 @@ pub(crate) fn expand_finding(canon: &Canon, finding: &Finding, out: &mut Vec<Fin
         let partial = out.split_off(start);
         for f in partial {
             for m in canon.members(t).iter() {
+                // Even one finding can expand to a large Cartesian product.
+                if out.len().is_multiple_of(FINDINGS_PER_CHECK) && cancel.is_some_and(Cancel::check) {
+                    return None;
+                }
                 let mut terms = f.terms.clone();
                 terms.push(m);
                 out.push(Finding { code: f.code, terms });
             }
         }
     }
+    Some(())
 }
 
 /// How many RDF triples (a subject that is not a literal, an IRI

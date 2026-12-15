@@ -245,7 +245,8 @@ impl Cancels {
         let run = rng.below(runs);
         Some(Cancels {
             run,
-            run_check: check(&mut rng, 8),
+            // A round now checks each family and join group as well as its step.
+            run_check: check(&mut rng, 64),
             search_check: check(&mut rng, 512),
         })
     }
