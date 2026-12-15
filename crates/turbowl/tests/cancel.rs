@@ -903,3 +903,32 @@ fn a_deadline_stops_one_large_cardinality_product() {
         deadline.elapsed()
     );
 }
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+fn a_deadline_stops_a_parallel_step_from_a_rayon_worker() {
+    let run = || {
+        assert!(rayon::current_thread_index().is_some());
+        let mut r = Reasoner::new();
+        r.set_threads(Threads::ALL);
+        load(&mut r, &chain(8_000, false));
+        let caller = std::thread::current().id();
+        let until = Instant::now() + Duration::from_millis(300);
+        let cancel = Cancel::with_check(move || {
+            assert_eq!(std::thread::current().id(), caller);
+            Instant::now() >= until
+        });
+        assert!(matches!(r.reason_cancellable(&cancel), Err(Error::Cancelled)));
+        let late = until.elapsed();
+        eprintln!("Rayon deadline delay {late:?}");
+        assert!(late <= Duration::from_millis(50), "{late:?} late");
+        assert_eq!(r.triples().count(), 0);
+        assert!(r.diagnostics().is_empty());
+    };
+    rayon::join(run, || ());
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(2)
+        .build()
+        .unwrap()
+        .install(run);
+}

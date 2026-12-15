@@ -379,8 +379,8 @@ impl Workers {
     }
 
     /// Keep polling a caller's deadline while rayon runs the work. Nested
-    /// splits already have the flag alone. A caller inside rayon must also
-    /// be able to run queued work (even in a one-thread pool).
+    /// splits already have the flag alone. A caller inside rayon cannot
+    /// yield to the work it must poll, or block the pool that must run it.
     pub(crate) fn checking<'scope, R: Send + 'scope>(
         &self,
         cancel: Option<&crate::Cancel>,
@@ -399,22 +399,29 @@ impl Workers {
                     let _ = tx.send(work(Some(&flag)));
                 });
                 loop {
-                    if rayon::current_thread_index().is_some() {
-                        rayon::yield_now();
-                    }
                     match rx.recv_timeout(Duration::from_millis(2)) {
-                        Ok(value) => return value,
+                        Ok(value) => return Some(value),
                         Err(RecvTimeoutError::Timeout) => {
                             handle.check();
                         }
-                        Err(RecvTimeoutError::Disconnected) => panic!("parallel work panicked"),
+                        // Leave the scope to propagate the worker's panic.
+                        Err(RecvTimeoutError::Disconnected) => return None,
                     }
                 }
             };
             return match &self.pool {
                 Pool::Own(pool) => pool.in_place_scope(run),
+                // Every worker in the caller's pool might be reasoning.
+                // Share one independent pool across such calls, with the
+                // same Rayon defaults as Threads::ALL.
+                Pool::Global if rayon::current_thread_index().is_some() => {
+                    static NESTED: std::sync::LazyLock<rayon::ThreadPool> =
+                        std::sync::LazyLock::new(|| rayon::ThreadPoolBuilder::new().build().expect("a thread pool"));
+                    NESTED.in_place_scope(run)
+                }
                 _ => rayon::in_place_scope(run),
-            };
+            }
+            .expect("a worker returns a result or panics");
         }
         work(cancel)
     }

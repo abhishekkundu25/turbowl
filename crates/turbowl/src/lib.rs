@@ -58,7 +58,9 @@
 //! the [`Summary`] and the order of every read are the same at any thread
 //! count. The threads are rayon's global pool, whose size the
 //! `RAYON_NUM_THREADS` variable sets: `RAYON_NUM_THREADS=1` runs every
-//! round on the caller's thread, as [`Threads::ONE`] does. [`Threads`] is
+//! round on the caller's thread, as [`Threads::ONE`] does. For a deadline
+//! checked from a Rayon worker, a separate shared pool with the same
+//! defaults runs parallel work so the caller can keep polling. [`Threads`] is
 //! in the interface for the chaos tests (`crates/reference`), which run
 //! each input at one thread and at all cores and compare the two.
 //!

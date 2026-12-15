@@ -1245,3 +1245,11 @@ fn a_deadline_can_trip_while_workers_are_busy() {
     });
     assert!(result.is_none() && cancel.is_cancelled());
 }
+
+#[cfg(all(feature = "parallel", not(target_family = "wasm")))]
+#[test]
+#[should_panic(expected = "original worker failure")]
+fn a_deadline_preserves_a_worker_panic() {
+    let cancel = crate::Cancel::with_check(|| false);
+    Workers::exactly(2).checking(Some(&cancel), |_| panic!("original worker failure"));
+}
