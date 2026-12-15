@@ -206,7 +206,7 @@ impl Workers {
 
     /// Sort a large cancellable batch. Each run is bounded, including
     /// when every tuple has the same key. A stop discards the whole step.
-    pub(super) fn sort_large<T: Ord + Copy + Send + Sync>(
+    pub(super) fn sort_large<T: Ord + Copy + Send + Sync + Default>(
         &self,
         parts: &[&[T]],
         map: impl Fn(T) -> T + Send + Sync,
@@ -235,8 +235,14 @@ impl Workers {
                 let mut pairs: Vec<_> = sorted.chunks_mut(2).collect();
                 self.for_each(&mut pairs, |pair| {
                     if let [a, b] = &mut **pair {
-                        *a = merge_slices(a, b, Some(cancel));
-                        *b = Vec::new();
+                        // Already ordered runs only need a copy. Other large
+                        // runs can split even the last merge across the pool.
+                        if a.last() < b.first() || b.last() < a.first() {
+                            *a = merge_slices(a, b, Some(cancel));
+                            *b = Vec::new();
+                        } else {
+                            *a = self.merge(std::mem::take(a), std::mem::take(b), Some(cancel));
+                        }
                     }
                 });
                 sorted = sorted.into_iter().step_by(2).collect();
@@ -309,10 +315,21 @@ impl Workers {
 
     /// The union of two sorted, duplicate-free vectors. With threads and
     /// many items, cut into ranges merged side by side.
-    pub(crate) fn merge<T: Ord + Copy + Send + Sync + Default>(&self, a: Vec<T>, b: Vec<T>) -> Vec<T> {
+    pub(crate) fn merge<T: Ord + Copy + Send + Sync + Default>(
+        &self,
+        a: Vec<T>,
+        b: Vec<T>,
+        cancel: Option<&Cancel>,
+    ) -> Vec<T> {
+        if cancel.is_some_and(Cancel::poll) {
+            return Vec::new();
+        }
         #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
         if self.threaded() && a.len() + b.len() >= 4 * GRAIN {
-            return self.install(|| parallel_merge(&a, &b, self.threads()));
+            return self.install(|| parallel_merge(&a, &b, self.threads(), cancel));
+        }
+        if cancel.is_some() {
+            return merge_slices(&a, &b, cancel);
         }
         super::relation::Relation::from_sorted(a)
             .merge(super::relation::Relation::from_sorted(b))
@@ -321,14 +338,42 @@ impl Workers {
 
     /// The items of sorted `fresh` that sorted `known` does not hold. With
     /// threads and many items, `fresh` is filtered in chunks side by side.
-    pub(crate) fn absent<T: Ord + Copy + Send + Sync + Default>(&self, fresh: Vec<T>, known: &[T]) -> Vec<T> {
+    pub(crate) fn absent<T: Ord + Copy + Send + Sync + Default>(
+        &self,
+        fresh: Vec<T>,
+        known: &[T],
+        cancel: Option<&Cancel>,
+    ) -> Vec<T> {
         #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
         if self.threaded() && fresh.len() >= 4 * GRAIN {
             return self.install(|| {
                 let size = fresh.len().div_ceil(4 * self.threads()).max(GRAIN);
-                let kept: Vec<Vec<T>> = fresh.par_chunks(size).map(|chunk| absent_from(chunk, known)).collect();
+                let size = if cancel.is_some() { size.min(CHECK_EVERY) } else { size };
+                let kept: Vec<Vec<T>> = fresh
+                    .par_chunks(size)
+                    .map(|chunk| {
+                        if cancel.is_some_and(Cancel::poll) {
+                            Vec::new()
+                        } else {
+                            absent_from(chunk, known)
+                        }
+                    })
+                    .collect();
+                if cancel.is_some_and(Cancel::poll) {
+                    return Vec::new();
+                }
                 concat(kept)
             });
+        }
+        if let Some(cancel) = cancel {
+            let mut out = Vec::with_capacity(fresh.len());
+            for chunk in fresh.chunks(CHECK_EVERY) {
+                if cancel.poll() {
+                    return Vec::new();
+                }
+                out.extend(absent_from(chunk, known));
+            }
+            return out;
         }
         absent_from(&fresh, known)
     }
@@ -481,7 +526,12 @@ fn concat<T: Copy + Send + Sync + Default>(parts: Vec<Vec<T>>) -> Vec<T> {
 /// by side: `a` is cut evenly, and `b` where each cut's value falls, so an
 /// item in both lands in one piece.
 #[cfg(all(feature = "parallel", not(target_family = "wasm")))]
-fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(a: &[T], b: &[T], threads: usize) -> Vec<T> {
+fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(
+    a: &[T],
+    b: &[T],
+    threads: usize,
+    cancel: Option<&Cancel>,
+) -> Vec<T> {
     let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     let pieces = (4 * threads).clamp(1, long.len().div_ceil(GRAIN));
     let mut cuts: Vec<(usize, usize)> = (0..=pieces)
@@ -500,13 +550,16 @@ fn parallel_merge<T: Ord + Copy + Send + Sync + Default>(a: &[T], b: &[T], threa
     cuts.dedup();
     let merged: Vec<Vec<T>> = cuts
         .par_windows(2)
-        .map(|w| merge_slices(&long[w[0].0..w[1].0], &short[w[0].1..w[1].1], None))
+        .map(|w| merge_slices(&long[w[0].0..w[1].0], &short[w[0].1..w[1].1], cancel))
         .collect();
+    if cancel.is_some_and(Cancel::poll) {
+        return Vec::new();
+    }
     concat(merged)
 }
 
 /// The union of two sorted, duplicate-free slices.
-pub(super) fn merge_slices<'a, T: Ord + Copy>(mut a: &'a [T], mut b: &'a [T], cancel: Option<&Cancel>) -> Vec<T> {
+fn merge_slices<'a, T: Ord + Copy>(mut a: &'a [T], mut b: &'a [T], cancel: Option<&Cancel>) -> Vec<T> {
     let mut stopped = Cancel::periodic(cancel);
     let mut out = Vec::with_capacity(a.len() + b.len());
     if a.first().zip(b.last()).is_some_and(|(x, y)| y < x) {

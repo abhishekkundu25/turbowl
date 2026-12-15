@@ -83,33 +83,23 @@ impl<T: Ord + Copy> Variable<T> {
     where
         T: Send + Sync + Default,
     {
-        if let Some(cancel) = cancel
-            && self.recent.len() + self.to_add.iter().map(|r| r.len()).sum::<usize>() >= super::parallel::LARGE
-        {
-            let one = Workers::one();
-            let w = workers.unwrap_or(&one);
-            return self.end_round(
-                |a, b| Relation::from_sorted(super::parallel::merge_slices(&a, &b, Some(cancel))),
-                |all| Relation::from_sorted(w.sort_large(&[&all], |t| t, cancel)),
-                |fresh, known| {
-                    let mut out = Vec::with_capacity(fresh.len());
-                    for chunk in fresh.chunks(crate::cancel::CHECK_EVERY) {
-                        if cancel.poll() {
-                            return Vec::new();
-                        }
-                        out.extend(super::parallel::absent_from(chunk, known));
-                    }
-                    out
-                },
-            );
-        }
-        let Some(w) = workers else {
+        let cancel = cancel.filter(|_| {
+            self.recent.len() + self.to_add.iter().map(|r| r.len()).sum::<usize>() >= super::parallel::LARGE
+        });
+        if workers.is_none() && cancel.is_none() {
             return self.changed();
-        };
+        }
+        let one = Workers::one();
+        let w = workers.unwrap_or(&one);
         self.end_round(
-            |a, b| Relation::from_sorted(w.merge(a.into_vec(), b.into_vec())),
-            |all| Relation::from_sorted(w.sort_dedup(all)),
-            |fresh, known| w.absent(fresh, known),
+            |a, b| Relation::from_sorted(w.merge(a.into_vec(), b.into_vec(), cancel)),
+            |all| {
+                Relation::from_sorted(match cancel {
+                    Some(c) => w.sort_large(&[&all], |t| t, c),
+                    None => w.sort_dedup(all),
+                })
+            },
+            |fresh, known| w.absent(fresh, known, cancel),
         )
     }
 

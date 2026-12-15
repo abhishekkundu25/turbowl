@@ -810,16 +810,21 @@ fn parallel_helpers_match_one_thread() {
         let mut other = rng.pairs(n, 5_000);
         other.sort_unstable();
         other.dedup();
-        let union = one.merge(sorted.clone(), other.clone());
-        assert_eq!(four.merge(sorted.clone(), other.clone()), union, "seed {seed}");
+        let handle = crate::Cancel::new();
+        let union = one.merge(sorted.clone(), other.clone(), None);
+        for cancel in [None, Some(&handle)] {
+            assert_eq!(four.merge(sorted.clone(), other.clone(), cancel), union, "seed {seed}");
+        }
         assert_eq!(
             union,
             set(sorted.iter().chain(&other).copied())
                 .into_iter()
                 .collect::<Vec<_>>()
         );
-        let absent = one.absent(sorted.clone(), &other);
-        assert_eq!(four.absent(sorted.clone(), &other), absent, "seed {seed}");
+        let absent = one.absent(sorted.clone(), &other, None);
+        for cancel in [None, Some(&handle)] {
+            assert_eq!(four.absent(sorted.clone(), &other, cancel), absent, "seed {seed}");
+        }
         let known = set(other.iter().copied());
         assert_eq!(
             absent,
