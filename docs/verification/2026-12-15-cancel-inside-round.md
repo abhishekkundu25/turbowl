@@ -6,6 +6,9 @@ with fat LTO. The original baseline is `main` at `50ece4e`. The review
 baseline is `df293901`, the first implementation of this change.
 The revised code is `5af7c0a`. All full-run comparisons are indicative.
 
+The [second review](2026-12-15-cancel-from-rayon.md) covers a caller
+inside Rayon, the revised sort threshold and all three handle modes.
+
 ## What changed after review
 
 The first implementation kept a callback on its caller by turning off
@@ -222,3 +225,5 @@ review fixes and do not measure callback overhead.
 **Within the spread of main — to confirm on a quiet machine.** Repeat
 the paired runs below load average 1 before drawing a conclusion about
 normal-run cost. The measurements above were authorised under load.
+See the [remaining rule loops](2026-12-15-cancel-from-rayon.md#open-for-the-maintainer)
+from the second review.

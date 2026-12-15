@@ -1,0 +1,16 @@
+pair,side,pool,load_before,load_after,delay_ms
+1,old,join,6.37,6.37,299.093
+1,branch,join,6.37,6.37,3.098667
+1,branch,install,6.37,6.37,5.218042
+2,old,join,6.37,6.37,328.470833
+2,branch,join,6.37,6.37,4.230833
+2,branch,install,6.37,6.37,5.307292
+3,old,join,6.37,6.37,299.953083
+3,branch,join,6.37,6.37,1.238959
+3,branch,install,6.37,6.37,5.205917
+4,old,join,6.37,6.1,318.559166
+4,branch,join,6.1,6.1,3.093875
+4,branch,install,6.1,6.1,3.310542
+5,old,join,6.1,6.1,304.377375
+5,branch,join,6.1,6.1,6.319334
+5,branch,install,6.1,6.1,2.238458
