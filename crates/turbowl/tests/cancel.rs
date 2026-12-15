@@ -835,10 +835,24 @@ fn a_cancel_while_a_tracked_run_records_its_changes_cancels_it() {
 #[test]
 fn a_tracked_run_checks_while_it_records_on_the_thread_that_reasons() {
     for removal in [true, false] {
+        // Waiting for workers can add deadline polls to either run.
+        // Compare the schedule-independent checks for recording instead.
+        let untracked = (0..)
+            .find(|&k| {
+                tracked_run(removal, false)
+                    .reason_cancellable(&profile::cancel_after(k))
+                    .is_ok()
+            })
+            .unwrap();
         for threads in [Threads::ONE, Threads::ALL] {
-            let mut untracked = tracked_run(removal, false);
-            untracked.set_threads(threads);
-            let untracked = checks_made(untracked);
+            let mut stopped = tracked_run(removal, true);
+            stopped.set_threads(threads);
+            assert!(matches!(
+                stopped.reason_cancellable(&profile::cancel_after(untracked)),
+                Err(Error::Cancelled)
+            ));
+            assert!(stopped.last_changes().is_none());
+
             let mut r = tracked_run(removal, true);
             r.set_threads(threads);
             let seen: Arc<Mutex<Vec<std::thread::ThreadId>>> = Arc::default();
@@ -850,11 +864,7 @@ fn a_tracked_run_checks_while_it_records_on_the_thread_that_reasons() {
             r.reason_cancellable(&cancel).unwrap();
             assert!(r.last_changes().is_some(), "removal {removal}: known");
             let seen = seen.lock().unwrap();
-            assert!(
-                seen.len() > untracked,
-                "removal {removal}, {threads:?}: {} checks tracked, {untracked} untracked",
-                seen.len()
-            );
+            assert!(!seen.is_empty());
             let me = std::thread::current().id();
             assert!(
                 seen.iter().all(|&id| id == me),
