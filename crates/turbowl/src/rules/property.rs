@@ -283,6 +283,9 @@ fn characteristics(round: &mut Round<'_>) {
         } else {
             join_count(os, so, round.cancel())
         };
+        if round.stopped() {
+            return;
+        }
         if derivations > so.len() {
             round.close(p, so);
         } else if recent {
